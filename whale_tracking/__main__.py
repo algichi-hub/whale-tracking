@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from .advanced import analyze
 from .evaluation import evaluate
+from .presentation import export_tables
 from .market_data import sync
 from .anticipation import report as anticipation_report
 from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
@@ -22,6 +23,8 @@ def main():
     ant=sub.add_parser("anticipation"); ant.add_argument("--wallet",action="append"); ant.add_argument("--cost-bps",type=float,default=19); ant.add_argument("--out",default="reports/anticipation.json")
     ant.add_argument("--min-add-pct",type=float,default=25); ant.add_argument("--min-add-usd",type=float,default=100000)
     ev=sub.add_parser("evaluate"); ev.add_argument("--profile",default="copytrade",choices=["copytrade","swing_btc","selective"]); ev.add_argument("--evaluation-config",default="config/evaluation.json"); ev.add_argument("--out",default="reports/evaluation.json")
+    ev.add_argument("--wallet",action="append"); ev.add_argument("--classification-config",default="config/classification.json"); ev.add_argument("--tables-dir")
+    c.add_argument("--wallet",action="append"); c.add_argument("--only-new",action="store_true")
     a=p.parse_args()
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
@@ -29,9 +32,11 @@ def main():
     s=Store(a.db)
     if a.cmd=="evaluate":
         ec=json.loads(Path(a.evaluation_config).read_text(encoding="utf-8"))
-        result=evaluate(s,ec,a.profile)
+        cc=json.loads(Path(a.classification_config).read_text(encoding="utf-8"))
+        result=evaluate(s,ec,a.profile,cc,a.wallet)
         dest=Path(a.out); dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_text(json.dumps(result,indent=2,allow_nan=False),encoding="utf-8")
+        export_tables(result,Path(a.tables_dir) if a.tables_dir else dest.parent/(dest.stem+"_tables"))
         print("Evaluation written",dest); return
     if a.cmd=="market-data":
         print(json.dumps(sync(s,a.days,a.allow_network),indent=2)); return
@@ -52,11 +57,14 @@ def main():
         s.put("screen:"+str(__import__("time").time_ns()),raw)
         print("Imported",len(set(wallets)))
     elif a.cmd=="collect":
+        selected=[address(w) for w in (a.wallet or [])]
         if a.file:
             for line in Path(a.file).read_text(encoding="utf-8-sig").splitlines():
-                if line.strip() and not line.startswith("#"): s.add(line.strip())
+                if line.strip() and not line.strip().startswith("#"): selected.append(address(line.strip()))
+        for w in selected: s.add(w)
         failures=0
-        for w in s.wallets():
+        for w in sorted(set(selected)) if selected else s.wallets():
+            if a.only_new and s.get("wallet:"+w) is not None: print(w,"CACHED"); continue
             try: collect(s,w,cfg["days"],a.allow_network); print(w,"OK")
             except Exception as e: failures+=1; print(w,"ERROR",str(e))
         if failures: raise SystemExit(1)
