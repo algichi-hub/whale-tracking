@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from datetime import datetime, timezone
 from collections import defaultdict
+from .network import RateLimiter,request_json
 
 def address(value):
     if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", value):
@@ -13,7 +14,8 @@ def address(value):
     return value.lower()
 
 class Store:
-    def __init__(self, path="data/cache.sqlite"):
+    def __init__(self, path="data/cache.sqlite", network=None):
+        self.limiter=RateLimiter(**(network or {}))
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, ts INTEGER, payload TEXT)")
@@ -37,56 +39,64 @@ def free_request(store, payload, allow_network=False, ttl=3600):
         return cached
     if not allow_network:
         raise RuntimeError("Cache miss: network disabled")
-    req=Request("https://api.hyperliquid.xyz/info",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"})
-    with urlopen(req,timeout=30) as response:
-        result=json.load(response)
+    result=request_json(payload,store.limiter,opener=urlopen)
     store.put(key,result)
-    time.sleep(0.5)
     return result
 
-def collect(store,wallet,days=90,allow_network=False):
+def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_hours=24):
     wallet=address(wallet)
+    if not 1<=overlap_hours<=168: raise ValueError("overlap_hours must be 1..168")
     end=int(time.time()//3600*3600000)
     start=end-days*86400000
-    portfolio=free_request(store,{"type":"portfolio","user":wallet},allow_network)
-    state=free_request(store,{"type":"clearinghouseState","user":wallet},allow_network)
     previous=store.get("wallet:"+wallet)
     old_fills=previous.get("fills",[]) if previous else []
-    # Requery entire available window to backfill gaps; keep older cached executions.
-    fills=[]; cursor=start; complete=True; pages=0; saturated=False; capped=False; boundary_gap=False
+    archive_key="fills_archive:"+wallet
+    archive={json.dumps(f,sort_keys=True):f for f in (store.get(archive_key) or [])+old_fills}
+    store.put(archive_key,list(archive.values()))
+    checkpoint_key="collect_checkpoint:"+wallet
+    saved=store.get(checkpoint_key)
+    mode="full"
+    query_start=start
+    # Only use a completed prior sweep as incremental baseline; legacy snapshots get one full sweep.
+    prior=previous.get("fill_audit",{}) if previous else {}
+    if not full_refresh and previous and prior.get("sweep_finished") and previous["end"]<=end and previous["start"]<=start:
+        query_start=max(start,previous["end"]-overlap_hours*3600000)
+        mode="incremental"
+    if not full_refresh and saved and saved["start"]==start and saved["end"]==end:
+        cursor=saved["cursor"]; query_start=saved["query_start"]; mode=saved["mode"]
+        fresh={json.dumps(f,sort_keys=True):f for f in saved["fills"]}; pages=saved["pages"]
+    else:
+        cursor=query_start; fresh={}; pages=0
+    complete=True; saturated=pages>0; capped=False; boundary_gap=False
+    portfolio=free_request(store,{"type":"portfolio","user":wallet},allow_network)
+    state=free_request(store,{"type":"clearinghouseState","user":wallet},allow_network)
     while cursor<=end:
         page=free_request(store,{"type":"userFillsByTime","user":wallet,"startTime":cursor,"endTime":end,"aggregateByTime":False},allow_network)
-        pages+=1
         if not isinstance(page,list): raise ValueError("Unexpected fills response")
-        if not page: break
-        fills.extend(page)
+        if any(not cursor<=int(f["time"])<=end for f in page): raise ValueError("Fill outside requested range")
+        pages+=1
+        for f in page:
+            k=json.dumps(f,sort_keys=True); fresh[k]=f; archive[k]=f
+        # Persist every page before advancing; interrupted runs retain all obtained executions.
+        store.put(archive_key,list(archive.values()))
         if len(page)<2000: break
-        latest=max(int(f["time"]) for f in page)
-        # A saturated timestamp may omit fills; mark uncertain rather than claim coverage.
         saturated=True
-        if len({json.dumps(f,sort_keys=True) for f in fills})>=10000: capped=True; complete=False; break
+        if len(fresh)>=10000: capped=True; complete=False; break
+        latest=max(int(f["time"]) for f in page)
         if latest<=cursor: complete=False; boundary_gap=True; break
-        # Inclusive overlap prevents skipping executions at a page boundary.
         cursor=latest
-    fresh={json.dumps(f,sort_keys=True):f for f in fills}
-    old={json.dumps(f,sort_keys=True):f for f in old_fills}
-    unique={**old,**fresh}
-    retained=sorted((f for f in unique.values() if start<=int(f["time"])<=end),key=lambda f:int(f["time"]))
-    # Keep an append-only deduplicated local archive separate from the rolling evaluation window.
-    archive_key="fills_archive:"+wallet
-    archived=store.get(archive_key) or []
-    archive={json.dumps(f,sort_keys=True):f for f in archived}
-    archive.update(unique)
+        store.put(checkpoint_key,dict(start=start,end=end,cursor=cursor,query_start=query_start,mode=mode,fills=list(fresh.values()),pages=pages))
     retained=sorted((f for f in archive.values() if start<=int(f["time"])<=end),key=lambda f:int(f["time"]))
     times=[int(f["time"]) for f in retained]
+    old={json.dumps(f,sort_keys=True) for f in old_fills}
     audit=dict(pages=pages,downloaded_unique=len(fresh),retained=len(retained),archive_count=len(archive),
-        previous_overlap=len(old.keys() & fresh.keys()),saturated_page=saturated,client_cap_reached=capped,
+        previous_overlap=len(old & fresh.keys()),saturated_page=saturated,client_cap_reached=capped,
         boundary_gap=boundary_gap,first_fill_ms=min(times,default=None),last_fill_ms=max(times,default=None),
-        requested_start_ms=start,requested_end_ms=end,retention_limit_possible=capped or len(fresh)>=10000)
+        requested_start_ms=start,requested_end_ms=end,query_start_ms=query_start,mode=mode,
+        sweep_finished=complete,retention_limit_possible=capped or len(fresh)>=10000 or (mode=="incremental" and prior.get("retention_limit_possible",False)))
     result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":retained,"coverage_verified":False,"pagination_uncertain":not complete,"fill_audit":audit}
-    store.put(archive_key,list(archive.values()))
-    # Free API rolling retention means even an unsaturated result cannot prove full history.
     store.put("wallet:"+wallet,result); store.add(wallet)
+    store.put(checkpoint_key,None)
     return result
 
 def native_fill(f):
