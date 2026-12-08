@@ -38,3 +38,29 @@ class TestCore(unittest.TestCase):
     def test_unverified(self):
         cfg=json.loads(Path("config/screening.json").read_text())
         self.assertEqual(metrics([],[],cfg)["status"],"REVIEW_REQUIRED")
+
+    def test_same_millisecond_shuffled_tid(self):
+        a=fill(1,0,"B",1,100); a["tid"]=90; a["oid"]=1
+        b=fill(1,1,"B",1,101); b["tid"]=10; b["oid"]=1
+        c=fill(2,2,"A",2,110,19)
+        tr,ad,u=reconstruct([b,a,c])
+        self.assertEqual(len(tr),1)
+        self.assertEqual(tr[0]["pnl"],19)
+        self.assertEqual(ad,[])
+        self.assertEqual(u,0)
+
+    def test_add_partial_fills_single_order(self):
+        a=fill(1,0,"B",1,100)
+        b=fill(2,1,"B",0.5,90); b["oid"]=20
+        c=fill(3,1.5,"B",0.5,95); c["oid"]=20
+        tr,ad,u=reconstruct([a,b,c])
+        self.assertEqual(len(ad),1)
+        self.assertTrue(ad[0]["adverse"])
+        self.assertEqual(ad[0]["increase"],1)
+
+    def test_ambiguous_group_not_invented(self):
+        a=fill(1,0,"B",1,100)
+        b=fill(1,0,"B",2,100)
+        tr,ad,u=reconstruct([a,b])
+        self.assertEqual(tr,[])
+        self.assertEqual(u,1)
