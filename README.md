@@ -30,3 +30,6 @@ Round-trip reconstruction, partial closes, flips, adverse adds, win rate, profit
 
 ## Reconstruction fix
 Existing SQLite caches can be reprocessed offline with `python -m whale_tracking report`. Same-timestamp fills are chained by exact position sizes, not trade IDs. Ambiguous groups are discarded conservatively. Adverse additions are counted per order, not per partial fill. Reports include native fill count, unique orders, active fill days, first/last timestamps, client cap and pagination warnings, and realized fill PnL excluding funding. A last-fill gap alone does not prove missing data; the client cap does indicate collection stopped early. Coverage remains unverified. No paid queries.
+
+## Advanced offline report
+Run `python -m whale_tracking advanced` to write reports/advanced.json from existing SQLite. Reports include closing-order PnL, payoff, break-even hit rate, concentration, side/asset breakdown, 30-day blocks, sampled portfolio PnL drawdown and current native perp exposure. Closing-order PnL excludes opening fees and funding. Orders within one position are correlated; Wilson bounds are descriptive only. No fixed minimum win rate in screener or legacy report. No claim of predictive skill or privileged information without independent forward price data and a controlled test. No copy simulation yet. No network calls.
