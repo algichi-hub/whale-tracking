@@ -2,7 +2,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
-from .core import Store,address,collect,reconstruct,metrics
+from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
 
 def main():
     p=argparse.ArgumentParser()
@@ -43,7 +43,7 @@ def main():
             if raw is None: rows.append({"wallet":w,"status":"NO_DATA"}); continue
             trades,adds,uncertain=reconstruct(raw["fills"])
             m=metrics(trades,adds,cfg,raw["coverage_verified"])
-            rows.append({"wallet":w,**m,"unknown_openings":uncertain})
+            rows.append({"wallet":w,**m,**fill_diagnostics(raw),"unknown_openings":uncertain})
         (out/"ranking.json").write_text(json.dumps(rows,indent=2),encoding="utf-8")
         fields=sorted({k for row in rows for k in row if k!="checks"})
         with (out/"ranking.csv").open("w",encoding="utf-8-sig",newline="") as f:
