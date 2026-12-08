@@ -33,3 +33,10 @@ Existing SQLite caches can be reprocessed offline with `python -m whale_tracking
 
 ## Advanced offline report
 Run `python -m whale_tracking advanced` to write reports/advanced.json from existing SQLite. Reports include closing-order PnL, payoff, break-even hit rate, concentration, side/asset breakdown, 30-day blocks, sampled portfolio PnL drawdown and current native perp exposure. Closing-order PnL excludes opening fees and funding. Orders within one position are correlated; Wilson bounds are descriptive only. No fixed minimum win rate in screener or legacy report. No claim of predictive skill or privileged information without independent forward price data and a controlled test. No copy simulation yet. No network calls.
+
+## BTC anticipation (hourly)
+```powershell
+python -m whale_tracking market-data --coin BTC --interval 1h --days 120 --allow-network
+python -m whale_tracking anticipation
+```
+The first command downloads only missing closed BTC perpetual hourly candles from the free Hyperliquid API. Without --allow-network it only reports coverage. The second runs offline, with optional repeatable --wallet ADDRESS, and writes reports/anticipation.json. Horizons are 1,2,4,8,12,24,48,72,168,336 hours. Execution uses the next hourly boundary plus 0/1/2/4 extra hours; actual rounding delay is reported. Cost assumption 19 bps configurable via --cost-bps. Reports include directional hit rates, net returns, MFE/MAE, nonoverlapping samples and historical controls. No Binance fallback implemented; missing data is reported. No paid queries. No inference of insider information.
