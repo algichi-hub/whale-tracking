@@ -1,0 +1,80 @@
+"""Offline eligibility and transparent provisional scoring."""
+from math import isfinite
+from statistics import median
+from .core import native_fill,reconstruct
+from .advanced import analyze
+DAY=86400000
+
+def validate(cfg):
+    if cfg["version"]!=1: raise ValueError("Unsupported configuration version")
+    known=set(cfg["profiles"]["copytrade"])
+    for name,rules in cfg["profiles"].items():
+        if set(rules)!=known: raise ValueError("Profile filters differ: "+name)
+        for key,r in rules.items():
+            if type(r["enabled"]) is not bool or r["op"] not in ("min","max") or not isfinite(r["value"]):
+                raise ValueError("Invalid rule "+key)
+    for weights in (cfg["weights"],cfg["conviction"]["weights"]):
+        if any(not isfinite(x) or x<0 for x in weights.values()) or abs(sum(weights.values())-100)>1e-8:
+            raise ValueError("Weights must sum to 100")
+    if set(cfg["weights"])!=set(cfg["normalization"]): raise ValueError("Normalization keys differ")
+    for a,b in cfg["normalization"].values():
+        if not isfinite(a) or not isfinite(b) or a==b: raise ValueError("Invalid normalization")
+    a=cfg["anticipation"]; s=cfg["simulation"]; c=cfg["conviction"]
+    if not 0<a["train_fraction"]<1 or a["confidence_k"]<=0 or a["min_controls"]<1 or a["horizon_hours"]<1: raise ValueError("Invalid anticipation")
+    if not 0<s["allocation"]<=1 or s["capital"]<=0 or not 1<=s["leverage"]<=20 or not 0<s["maintenance_margin"]<1/s["leverage"]: raise ValueError("Invalid simulation")
+    if any(s[k]<0 for k in ("cost_bps","slippage_bps","funding_bps_8h","delay_hours")) or min(s[k] for k in ("stop_pct","take_pct","min_order","horizon_hours"))<=0: raise ValueError("Invalid simulation costs or limits")
+    if c["min_pct"]<=0 or c["min_usd"]<=0 or not c["windows"] or any(type(x) is not int or x<1 for x in c["windows"]): raise ValueError("Invalid conviction")
+    return cfg
+
+def metrics(raw):
+    end=raw["end"]; start=end-90*DAY
+    fs=[f for f in raw["fills"] if native_fill(f) and start<=int(f["time"])<=end]
+    verified=bool(raw.get("coverage_verified")) and raw["start"]<=start
+    a=analyze(raw); trades,adds,_=reconstruct(fs)
+    order=lambda f:(f["coin"],f.get("oid",f["tid"]))
+    count=lambda days:len({order(f) for f in fs if int(f["time"])>=end-days*DAY})
+    pnl=[t["pnl"] for t in trades]; wins=sorted((p for p in pnl if p>0),reverse=True); losses=-sum(p for p in pnl if p<0)
+    alltime=a["portfolio"].get("allTime",{})
+    btc=a["by_asset"].get("BTC",{})
+    m=dict(orders_7d=count(7),orders_30d=count(30),orders_90d=count(90),
+        active_days=len({int(f["time"])//DAY for f in fs}),
+        active_weeks=len({(end-int(f["time"]))//(7*DAY) for f in fs}),
+        last_activity_days=(end-max(int(f["time"]) for f in fs))/DAY if fs else None,
+        median_hold_hours=median((t["close"]-t["open"])/3600000 for t in trades) if trades else None,
+        pnl_30d=a["portfolio"].get("perpMonth",{}).get("pnl_change"),
+        pnl_90d=None,win_rate=a["win_rate"],profit_factor=a["profit_factor"],
+        positive_blocks=sum(b["pnl"]>0 for b in a["blocks"]) if verified else None,
+        trimmed_pf=(sum(wins)-wins[0])/losses if wins and losses else None,
+        best_share=wins[0]/sum(wins) if wins else None,equity=alltime.get("equity_last"),
+        perp_equity=a["snapshot"]["perp_equity"],exposure=a["snapshot"]["exposure_multiple"],
+        drawdown_30d=None,drawdown_90d=None,historical_exposure=None,liquidations=None,
+        adverse_ratio=sum(x["adverse"] for x in adds)/len(adds) if adds else None,
+        coverage=1 if verified else None,btc_ratio=len({order(f) for f in fs if f["coin"]=="BTC"})/count(90) if count(90) else None,
+        btc_pf=btc.get("profit_factor"),btc_pnl=btc.get("pnl"))
+    if verified: m["pnl_90d"]=a["portfolio"].get("perpAllTime",{}).get("pnl_change")
+    # Incomplete counts are lower bounds; missing coverage cannot prove a max or minimum.
+    return m,verified
+
+def admission(m,rules,verified):
+    checks={}
+    uncertain={"orders_7d","orders_30d","orders_90d","active_days","active_weeks","last_activity_days","median_hold_hours","win_rate","profit_factor","trimmed_pf","best_share","adverse_ratio","btc_ratio","btc_pf","btc_pnl"}
+    for key,r in rules.items():
+        metric=r["metric"]; v=m.get(metric); target=r["value"]
+        if not r["enabled"]: status="DISABLED"
+        elif v is None: status="UNKNOWN"
+        elif not verified and metric in uncertain:
+            status="FAIL" if metric.startswith("orders_") and r["op"]=="max" and v>target else "UNKNOWN"
+        else: status="PASS" if (v>=target if r["op"]=="min" else v<=target) else "FAIL"
+        checks[key]=dict(status=status,observed=v,threshold=target,metric=metric)
+    statuses={r["status"] for r in checks.values()}
+    return dict(status="NOT_ELIGIBLE" if "FAIL" in statuses else "REVIEW_REQUIRED" if "UNKNOWN" in statuses else "ELIGIBLE",checks=checks)
+
+def norm(v,a,b):
+    return max(0,min(100,100*(v-a)/(b-a)))
+
+def copy_score(m,cfg):
+    components={k:None if m.get(k) is None else norm(m[k],*cfg["normalization"][k]) for k in cfg["weights"]}
+    available=sum(w for k,w in cfg["weights"].items() if components[k] is not None)
+    value=sum(w*components[k] for k,w in cfg["weights"].items() if components[k] is not None)
+    return dict(score=value/100 if available==100 else None,observed_only_score=value/available if available else None,
+        lower_bound=value/100,upper_bound=(value+(100-available)*100)/100,coverage_pct=available,components=components)
