@@ -14,9 +14,12 @@ def validate(cfg):
             if type(r["enabled"]) is not bool or r["op"] not in ("min","max") or not isfinite(r["value"]):
                 raise ValueError("Invalid rule "+key)
     for weights in (cfg["weights"],cfg["conviction"]["weights"]):
-        if any(not isfinite(x) or x<0 for x in weights.values()) or abs(sum(weights.values())-100)>1e-8:
+        if any(type(x) not in (int,float) or not isfinite(x) or x<0 for x in weights.values()) or abs(sum(weights.values())-100)>1e-8:
             raise ValueError("Weights must sum to 100")
     if set(cfg["weights"])!=set(cfg["normalization"]): raise ValueError("Normalization keys differ")
+    if "cts" in cfg:
+        grouped=[k for keys in cfg["cts"]["groups"].values() for k in keys]
+        if len(grouped)!=len(set(grouped)) or set(grouped)!=set(cfg["weights"]): raise ValueError("CTS groups must partition weights")
     for a,b in cfg["normalization"].values():
         if not isfinite(a) or not isfinite(b) or a==b: raise ValueError("Invalid normalization")
     a=cfg["anticipation"]; s=cfg["simulation"]; c=cfg["conviction"]
@@ -73,9 +76,41 @@ def admission(m,rules,verified):
 def norm(v,a,b):
     return max(0,min(100,100*(v-a)/(b-a)))
 
-def copy_score(m,cfg):
-    components={k:None if m.get(k) is None else norm(m[k],*cfg["normalization"][k]) for k in cfg["weights"]}
-    available=sum(w for k,w in cfg["weights"].items() if components[k] is not None)
-    value=sum(w*components[k] for k,w in cfg["weights"].items() if components[k] is not None)
-    return dict(score=value/100 if available==100 else None,observed_only_score=value/available if available else None,
-        lower_bound=value/100,upper_bound=(value+(100-available)*100)/100,coverage_pct=available,components=components)
+def copy_score(m,cfg,verified=True):
+    """Fixed denominator, with separate observed and evidence-aware bounds."""
+    weights=cfg["weights"]
+    components={}; details={}
+    for k,w in weights.items():
+        v=m.get(k)
+        a,b=cfg["normalization"][k]
+        s=norm(v,a,b) if v is not None and isfinite(v) else None
+        quality="UNKNOWN" if s is None else "VERIFIED" if verified else "ESTIMATED"
+        # Current snapshot exposure is directly observed, not historical leverage.
+        if s is not None and k=="exposure": quality="SNAPSHOT"
+        if s is not None and k=="orders_7d" and not verified: quality="LOWER_BOUND"
+        lo=hi=0
+        if w:
+            if s is None: hi=w
+            elif quality in ("VERIFIED","SNAPSHOT"): lo=hi=w*s/100
+            elif quality=="LOWER_BOUND" and b<a: hi=w*s/100
+            else: hi=w
+        components[k]=s
+        details[k]=dict(value=v,weight=w,score=s,quality=quality,
+            contribution=None if s is None else w*s/100,lower_bound=lo,upper_bound=hi,
+            normalization=[a,b])
+    available=sum(w for k,w in weights.items() if components[k] is not None)
+    value=sum(w*components[k]/100 for k,w in weights.items() if components[k] is not None)
+    lo=sum(d["lower_bound"] for d in details.values()); hi=sum(d["upper_bound"] for d in details.values())
+    trusted=sum(d["weight"] for d in details.values() if d["quality"] in ("VERIFIED","SNAPSHOT"))
+    groups={}
+    for name,keys in cfg.get("cts",{}).get("groups",{}).items():
+        group=[details[k] for k in keys]
+        groups[name]=dict(weight=sum(d["weight"] for d in group),
+            contribution=sum(d["contribution"] or 0 for d in group),
+            coverage=sum(d["weight"] for d in group if d["score"] is not None),
+            lower_bound=sum(d["lower_bound"] for d in group),upper_bound=sum(d["upper_bound"] for d in group))
+    return dict(score=value if trusted==100 and verified else None,
+        observed_only_score=100*value/available if available else None,
+        provisional_points=value,lower_bound=lo,upper_bound=hi,coverage_pct=available,
+        verified_coverage_pct=trusted,components=components,details=details,groups=groups,
+        status="COMPLETE" if trusted==100 and verified else "PROVISIONAL")
