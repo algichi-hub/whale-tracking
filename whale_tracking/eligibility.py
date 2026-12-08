@@ -3,6 +3,7 @@ from math import isfinite
 from statistics import median
 from .core import native_fill,reconstruct
 from .advanced import analyze
+from .portfolio_history import portfolio_window
 DAY=86400000
 
 def validate(cfg):
@@ -33,7 +34,7 @@ def metrics(raw):
     end=raw["end"]; start=end-90*DAY
     fs=[f for f in raw["fills"] if native_fill(f) and start<=int(f["time"])<=end]
     verified=bool(raw.get("coverage_verified")) and raw["start"]<=start
-    a=analyze(raw); trades,adds,_=reconstruct(fs)
+    a=analyze(dict(raw, start=start, fills=fs)); trades,adds,_=reconstruct(fs)
     order=lambda f:(f["coin"],f.get("oid",f["tid"]))
     count=lambda days:len({order(f) for f in fs if int(f["time"])>=end-days*DAY})
     pnl=[t["pnl"] for t in trades]; wins=sorted((p for p in pnl if p>0),reverse=True); losses=-sum(p for p in pnl if p<0)
@@ -54,7 +55,10 @@ def metrics(raw):
         adverse_ratio=sum(x["adverse"] for x in adds)/len(adds) if adds else None,
         coverage=1 if verified else None,btc_ratio=len({order(f) for f in fs if f["coin"]=="BTC"})/count(90) if count(90) else None,
         btc_pf=btc.get("profit_factor"),btc_pnl=btc.get("pnl"),expectancy_bps=a.get("net_bps"))
-    if verified: m["pnl_90d"]=a["portfolio"].get("perpAllTime",{}).get("pnl_change")
+    portfolio, audit=portfolio_window(raw)
+    m.update(portfolio)
+    m["quality"]={k:"ESTIMATED" if v is not None else "UNKNOWN" for k,v in portfolio.items()}
+    m["portfolio_audit"]=audit
     # Incomplete counts are lower bounds; missing coverage cannot prove a max or minimum.
     return m,verified
 
@@ -65,11 +69,13 @@ def admission(m,rules,verified):
         metric=r["metric"]; v=m.get(metric); target=r["value"]
         if not r["enabled"]: status="DISABLED"
         elif v is None: status="UNKNOWN"
+        elif m.get("quality",{}).get(metric)=="ESTIMATED":
+            status="UNKNOWN"
         elif not verified and metric in uncertain:
             lower=metric.startswith("orders_") or metric in ("active_days","active_weeks")
             status=("FAIL" if r["op"]=="max" and v>target else "PASS" if r["op"]=="min" and v>=target else "UNKNOWN") if lower else ("PASS" if metric=="last_activity_days" and r["op"]=="max" and v<=target else "UNKNOWN")
         else: status="PASS" if (v>=target if r["op"]=="min" else v<=target) else "FAIL"
-        checks[key]=dict(status=status,observed=v,threshold=target,metric=metric,operator=r["op"],quality="UNKNOWN" if v is None else "LOWER_BOUND" if not verified and (metric.startswith("orders_") or metric in ("active_days","active_weeks")) else "UPPER_BOUND" if not verified and metric=="last_activity_days" else "ESTIMATED" if not verified and metric in uncertain else "VERIFIED")
+        checks[key]=dict(status=status,observed=v,threshold=target,metric=metric,operator=r["op"],quality=m.get("quality",{}).get(metric) or ("UNKNOWN" if v is None else "LOWER_BOUND" if not verified and (metric.startswith("orders_") or metric in ("active_days","active_weeks")) else "UPPER_BOUND" if not verified and metric=="last_activity_days" else "ESTIMATED" if not verified and metric in uncertain else "VERIFIED"))
     statuses={r["status"] for r in checks.values()}
     return dict(status="NOT_ELIGIBLE" if "FAIL" in statuses else "REVIEW_REQUIRED" if "UNKNOWN" in statuses else "ELIGIBLE",checks=checks)
 
@@ -86,6 +92,7 @@ def copy_score(m,cfg,verified=True):
         s=norm(v,a,b) if v is not None and isfinite(v) else None
         quality="UNKNOWN" if s is None else "VERIFIED" if verified else "ESTIMATED"
         # Current snapshot exposure is directly observed, not historical leverage.
+        if s is not None: quality=m.get("quality",{}).get(k,quality)
         if s is not None and k=="exposure": quality="SNAPSHOT"
         if s is not None and k=="orders_7d" and not verified: quality="LOWER_BOUND"
         lo=hi=0
