@@ -1,0 +1,341 @@
+{
+  "version": 1,
+  "min_predictive_clusters": 10,
+  "dimensions": {
+    "frequency": {
+      "metric": "average_weekly_orders_90d",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 1,
+          "inclusive": false,
+          "label": "Esporádico"
+        },
+        {
+          "upper": 3,
+          "inclusive": true,
+          "label": "Muy baja frecuencia"
+        },
+        {
+          "upper": 7,
+          "inclusive": true,
+          "label": "Baja frecuencia"
+        },
+        {
+          "upper": 14,
+          "inclusive": true,
+          "label": "Frecuencia moderada"
+        },
+        {
+          "upper": 35,
+          "inclusive": true,
+          "label": "Alta frecuencia"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Muy alta frecuencia"
+        }
+      ]
+    },
+    "style": {
+      "metric": "median_hold_hours",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.25,
+          "inclusive": false,
+          "label": "Scalper"
+        },
+        {
+          "upper": 1,
+          "inclusive": false,
+          "label": "Intradía rápido"
+        },
+        {
+          "upper": 24,
+          "inclusive": false,
+          "label": "Intradía"
+        },
+        {
+          "upper": 72,
+          "inclusive": false,
+          "label": "Swing corto"
+        },
+        {
+          "upper": 336,
+          "inclusive": false,
+          "label": "Swing"
+        },
+        {
+          "upper": 720,
+          "inclusive": false,
+          "label": "Posicional"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Largo plazo"
+        }
+      ]
+    },
+    "profitability": {
+      "metric": "profit_factor",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 1,
+          "inclusive": false,
+          "label": "Deficitario"
+        },
+        {
+          "upper": 1.3,
+          "inclusive": false,
+          "label": "Rentabilidad marginal"
+        },
+        {
+          "upper": 1.8,
+          "inclusive": false,
+          "label": "Rentable"
+        },
+        {
+          "upper": 3,
+          "inclusive": false,
+          "label": "Buena rentabilidad"
+        },
+        {
+          "upper": 5,
+          "inclusive": false,
+          "label": "Alta rentabilidad"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Rentabilidad excepcional"
+        }
+      ]
+    },
+    "risk": {
+      "metric": "drawdown_90d",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.05,
+          "inclusive": false,
+          "label": "Muy conservador"
+        },
+        {
+          "upper": 0.1,
+          "inclusive": false,
+          "label": "Conservador"
+        },
+        {
+          "upper": 0.2,
+          "inclusive": false,
+          "label": "Moderado"
+        },
+        {
+          "upper": 0.35,
+          "inclusive": false,
+          "label": "Agresivo"
+        },
+        {
+          "upper": 0.5,
+          "inclusive": false,
+          "label": "Muy agresivo"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Riesgo extremo"
+        }
+      ]
+    },
+    "direction": {
+      "metric": "long_exposure_ratio",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.2,
+          "inclusive": false,
+          "label": "SHORT dominante"
+        },
+        {
+          "upper": 0.4,
+          "inclusive": false,
+          "label": "Bajista"
+        },
+        {
+          "upper": 0.6,
+          "inclusive": false,
+          "label": "Neutral"
+        },
+        {
+          "upper": 0.8,
+          "inclusive": false,
+          "label": "Alcista"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "LONG dominante"
+        }
+      ]
+    },
+    "specialization": {
+      "metric": "main_asset_ratio",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.3,
+          "inclusive": false,
+          "label": "Multiactivo"
+        },
+        {
+          "upper": 0.5,
+          "inclusive": false,
+          "label": "Diversificado"
+        },
+        {
+          "upper": 0.7,
+          "inclusive": false,
+          "label": "Preferencia dominante"
+        },
+        {
+          "upper": 0.9,
+          "inclusive": false,
+          "label": "Especialista"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Especialista exclusivo"
+        }
+      ]
+    },
+    "scaling": {
+      "metric": "adverse_ratio",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.1,
+          "inclusive": false,
+          "label": "Predominio de ampliación favorable"
+        },
+        {
+          "upper": 0.25,
+          "inclusive": false,
+          "label": "Escalado disciplinado"
+        },
+        {
+          "upper": 0.5,
+          "inclusive": false,
+          "label": "Escalado mixto"
+        },
+        {
+          "upper": 0.75,
+          "inclusive": false,
+          "label": "Promediado agresivo"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Promediado desfavorable dominante"
+        }
+      ]
+    },
+    "concentration": {
+      "metric": "best_share",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.15,
+          "inclusive": false,
+          "label": "Muy distribuido"
+        },
+        {
+          "upper": 0.3,
+          "inclusive": false,
+          "label": "Distribuido"
+        },
+        {
+          "upper": 0.5,
+          "inclusive": false,
+          "label": "Moderadamente concentrado"
+        },
+        {
+          "upper": 0.75,
+          "inclusive": false,
+          "label": "Dependiente de grandes operaciones"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Concentración extrema"
+        }
+      ]
+    },
+    "schedule": {
+      "metric": "dominant_hour_ratio",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 0.25,
+          "inclusive": false,
+          "label": "Irregular"
+        },
+        {
+          "upper": 0.5,
+          "inclusive": false,
+          "label": "Preferencia horaria"
+        },
+        {
+          "upper": 0.8,
+          "inclusive": false,
+          "label": "Horario definido"
+        },
+        {
+          "upper": 0.95,
+          "inclusive": false,
+          "label": "Altamente sistemático"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Horario prácticamente fijo"
+        }
+      ]
+    },
+    "global": {
+      "metric": "cts",
+      "enabled": true,
+      "ranges": [
+        {
+          "upper": 40,
+          "inclusive": false,
+          "label": "Deficiente"
+        },
+        {
+          "upper": 55,
+          "inclusive": false,
+          "label": "Limitado"
+        },
+        {
+          "upper": 70,
+          "inclusive": false,
+          "label": "Aceptable"
+        },
+        {
+          "upper": 85,
+          "inclusive": false,
+          "label": "Muy bueno"
+        },
+        {
+          "upper": null,
+          "inclusive": false,
+          "label": "Excelente"
+        }
+      ]
+    }
+  }
+}
