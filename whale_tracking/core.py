@@ -64,7 +64,7 @@ def collect(store,wallet,days=90,allow_network=False):
         latest=max(int(f["time"]) for f in page)
         # A saturated timestamp may omit fills; mark uncertain rather than claim coverage.
         saturated=True
-        if len(fills)>=10000: capped=True; complete=False; break
+        if len({json.dumps(f,sort_keys=True) for f in fills})>=10000: capped=True; complete=False; break
         if latest<=cursor: complete=False; boundary_gap=True; break
         # Inclusive overlap prevents skipping executions at a page boundary.
         cursor=latest
