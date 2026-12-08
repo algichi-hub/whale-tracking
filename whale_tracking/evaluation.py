@@ -36,14 +36,13 @@ def evaluate(store,cfg,profile="copytrade",classification_cfg=None,wallets=None)
         simulations={k:simulate(v,candles,cfg["simulation"]) for k,v in groups.items()}
         # Signal simulation is not proportional copying; keep replication CTS components unknown.
         m["replication_return"]=None; m["replication_execution"]=None
-        score=copy_score(m,cfg)
-        if not verified: score["score"]=None
+        score=copy_score(m,cfg,verified=verified)
         labels=classify(m,score,studies,classification_cfg,verified)
         rows.append(dict(wallet=wallet,status=gate["status"],admission=gate,metrics=m,
             snapshot_end_ms=raw["end"],classification=labels,copy_trade_score=score,anticipation=studies,conviction=signals,simulations=simulations,
             coverage_verified=verified))
-    rows.sort(key=lambda r:({"ELIGIBLE":0,"REVIEW_REQUIRED":1,"NOT_ELIGIBLE":2,"NO_DATA":3}.get(r["status"],4),-(r.get("copy_trade_score",{}).get("lower_bound") or 0)))
-    return dict(schema_version=2,profile=profile,configuration=cfg,classification_configuration=classification_cfg,cached_candles=len(candles),wallets=rows,
+    rows.sort(key=lambda r:({"ELIGIBLE":0,"REVIEW_REQUIRED":1,"NOT_ELIGIBLE":2,"NO_DATA":3}.get(r["status"],4),-(r.get("copy_trade_score",{}).get("lower_bound") or 0),r["wallet"]))
+    return dict(schema_version=3,profile=profile,configuration=cfg,classification_configuration=classification_cfg,cached_candles=len(candles),wallets=rows,
         limitations=["Research prototype; no trading or network activity.",
         "Unknown risk metrics block eligibility; partial scores are not final ranks.",
         "Conviction equity and cross-wallet confirmation unavailable; historical anticipation not injected to avoid lookahead.",
