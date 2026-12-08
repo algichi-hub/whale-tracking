@@ -1,0 +1,2 @@
+# Rules
+No paid Hyperdash API or MCP calls without explicit user authorization for the specific scope. Plan offline first; never assume one request equals one credit. Prefer free Hyperliquid, cache results, record coverage. No trading, credentials, Neon or deployment in V1. Never commit wallet lists, raw data or reports. Treat predictive patterns as hypotheses, not evidence of insider information. No ownership attribution from transfers alone. Test offline.
