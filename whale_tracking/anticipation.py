@@ -1,6 +1,7 @@
 """Offline forward-return study of distinct directional position openings."""
 from statistics import mean, median
 from .core import ordered_fills
+from .expansions import expansion_events
 
 from .market_data import HOUR, load
 HORIZONS=(1,2,4,8,12,24,48,72,168,336)
@@ -59,7 +60,7 @@ def forward_study(events,candles,horizons=HORIZONS,delay_hours=0,cost_bps=19):
             shift=max(1,(h+167)//168)*168*HOUR
             controls=[window(t-shift,h,e["side"])]
             c=[x["return_bps"] for x in controls if x is not None]
-            samples.append(dict(entry=e["time"],side=e["side"],execution=t,
+            samples.append(dict(entry=e["time"],side=e["side"],execution=t,signal=e,
                 delay_minutes=(t-e["time"])/60000,**w,
                 net_bps=w["return_bps"]-cost_bps,control_bps=mean(c) if c else None))
             until=end
@@ -68,7 +69,7 @@ def forward_study(events,candles,horizons=HORIZONS,delay_hours=0,cost_bps=19):
             short=summarize([s for s in samples if s["side"]==-1]),samples=samples)
     return out
 
-def report(store,wallets=None,cost_bps=19,delays=(0,1,2,4)):
+def report(store,wallets=None,cost_bps=19,delays=(0,1,2,4),min_add_pct=25,min_add_usd=100000):
     candles=load(store)
     if not candles: raise RuntimeError("No cached BTC 1h candles. Run market-data --allow-network first.")
     rows=[]
@@ -77,13 +78,19 @@ def report(store,wallets=None,cost_bps=19,delays=(0,1,2,4)):
         if raw is None:
             rows.append(dict(wallet=w,status="NO_WALLET_CACHE")); continue
         e=entries(raw["fills"],"BTC")
-        rows.append(dict(wallet=w,observed_entries=len(e),coverage_verified=False,
+        adds=expansion_events(raw["fills"],min_pct=min_add_pct,min_usd=min_add_usd)
+        rows.append(dict(wallet=w,observed_entries=len(e),observed_expansions=len(adds),expansions=adds,
+            expansion_study_by_extra_delay_hours={str(d):forward_study(adds,candles,delay_hours=d,cost_bps=cost_bps) for d in delays},
+            coverage_verified=False,
             client_fill_cap_reached=len(raw["fills"])>=10000,entries=e,
             study_by_extra_delay_hours={str(d):forward_study(e,candles,delay_hours=d,cost_bps=cost_bps) for d in delays}))
     return dict(coin="BTC",interval="1h",source="Hyperliquid perpetual",cost_bps=cost_bps,
+        expansion_config=dict(min_pct=min_add_pct,min_usd=min_add_usd,confirmation="hour_end"),
         cached_candles=len(candles),first_candle=min(candles),last_candle=max(candles),
         limitations=["Descriptive event study, not proof of prediction or insider information.",
             "Entry uses next hourly open plus extra delay; funding and slippage excluded.",
             "Missing candles are excluded, not interpolated. MFE and MAE do not imply intrabar ordering.",
             "Historical same-side controls are not matched for volatility; no significance test.",
-            "Wallet histories unverified; selecting best horizon retrospectively risks overfitting."],wallets=rows)
+            "Wallet histories unverified; selecting best horizon retrospectively risks overfitting.",
+            "Expansion signals are confirmed at hour end. Separate opening and expansion studies may overlap; repeated additions to one position are correlated.",
+            "Exposure thresholds are exploratory, not optimized. Adverse flag uses reconstructed entry basis only when known."],wallets=rows)
