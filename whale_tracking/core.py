@@ -50,20 +50,41 @@ def collect(store,wallet,days=90,allow_network=False):
     start=end-days*86400000
     portfolio=free_request(store,{"type":"portfolio","user":wallet},allow_network)
     state=free_request(store,{"type":"clearinghouseState","user":wallet},allow_network)
-    fills=[]; cursor=start; complete=True
+    previous=store.get("wallet:"+wallet)
+    old_fills=previous.get("fills",[]) if previous else []
+    # Requery entire available window to backfill gaps; keep older cached executions.
+    fills=[]; cursor=start; complete=True; pages=0; saturated=False; capped=False; boundary_gap=False
     while cursor<=end:
         page=free_request(store,{"type":"userFillsByTime","user":wallet,"startTime":cursor,"endTime":end,"aggregateByTime":False},allow_network)
+        pages+=1
         if not isinstance(page,list): raise ValueError("Unexpected fills response")
         if not page: break
         fills.extend(page)
         if len(page)<2000: break
         latest=max(int(f["time"]) for f in page)
         # A saturated timestamp may omit fills; mark uncertain rather than claim coverage.
-        complete=False
-        if latest<cursor or len(fills)>=10000: break
-        cursor=latest+1
-    unique={json.dumps(f,sort_keys=True):f for f in fills}
-    result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":sorted(unique.values(),key=lambda f:int(f["time"])),"coverage_verified":False,"pagination_uncertain":not complete}
+        saturated=True
+        if len(fills)>=10000: capped=True; complete=False; break
+        if latest<=cursor: complete=False; boundary_gap=True; break
+        # Inclusive overlap prevents skipping executions at a page boundary.
+        cursor=latest
+    fresh={json.dumps(f,sort_keys=True):f for f in fills}
+    old={json.dumps(f,sort_keys=True):f for f in old_fills}
+    unique={**old,**fresh}
+    retained=sorted((f for f in unique.values() if start<=int(f["time"])<=end),key=lambda f:int(f["time"]))
+    # Keep an append-only deduplicated local archive separate from the rolling evaluation window.
+    archive_key="fills_archive:"+wallet
+    archived=store.get(archive_key) or []
+    archive={json.dumps(f,sort_keys=True):f for f in archived}
+    archive.update(unique)
+    retained=sorted((f for f in archive.values() if start<=int(f["time"])<=end),key=lambda f:int(f["time"]))
+    times=[int(f["time"]) for f in retained]
+    audit=dict(pages=pages,downloaded_unique=len(fresh),retained=len(retained),archive_count=len(archive),
+        previous_overlap=len(old.keys() & fresh.keys()),saturated_page=saturated,client_cap_reached=capped,
+        boundary_gap=boundary_gap,first_fill_ms=min(times,default=None),last_fill_ms=max(times,default=None),
+        requested_start_ms=start,requested_end_ms=end,retention_limit_possible=capped or len(fresh)>=10000)
+    result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":retained,"coverage_verified":False,"pagination_uncertain":not complete,"fill_audit":audit}
+    store.put(archive_key,list(archive.values()))
     # Free API rolling retention means even an unsaturated result cannot prove full history.
     store.put("wallet:"+wallet,result); store.add(wallet)
     return result
@@ -153,7 +174,7 @@ def fill_diagnostics(raw):
             "last_native_fill_utc":stamp(last) if last is not None else None,
             "days_since_last_fill_at_collection":round((raw["end"]-last)/86400000,2) if last is not None else None,
             "pagination_uncertain":raw.get("pagination_uncertain",True),
-            "client_fill_cap_reached":len(raw["fills"])>=10000,
+            "client_fill_cap_reached":raw.get("fill_audit",{}).get("client_cap_reached",len(raw["fills"])>=10000),
             "fill_pnl_ex_funding":sum(float(f["closedPnl"])-float(f.get("fee",0)) for f in fills) if all(f.get("feeToken","USDC")=="USDC" for f in fills) else None}
 
 def metrics(trades,adds,config,coverage_verified=False):
