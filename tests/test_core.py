@@ -15,14 +15,20 @@ class TestCore(unittest.TestCase):
     def test_no_network(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/"cache.sqlite")
-            with patch("whale_tracking.core.urlopen") as mock:
-                with self.assertRaises(RuntimeError): free_request(s,{"type":"portfolio"})
-                mock.assert_not_called()
+            try:
+                with patch("whale_tracking.core.urlopen") as mock:
+                    with self.assertRaises(RuntimeError): free_request(s,{"type":"portfolio"})
+                    mock.assert_not_called()
+            finally:
+                s.db.close()
     def test_cache(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/"cache.sqlite")
-            s.put('hl:{"type": "portfolio"}',[])
-            self.assertEqual(free_request(s,{"type":"portfolio"}),[])
+            try:
+                s.put('hl:{"type": "portfolio"}',[])
+                self.assertEqual(free_request(s,{"type":"portfolio"}),[])
+            finally:
+                s.db.close()
     def test_partial(self):
         tr,ad,u=reconstruct([fill(1,0,"B",2,100,fee=2),fill(2,2,"A",1,110,10,1),fill(3,1,"A",1,120,20,1)])
         self.assertEqual(len(tr),1); self.assertEqual(tr[0]["pnl"],26)
