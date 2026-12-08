@@ -1,11 +1,9 @@
 """Offline forward-return study of distinct directional position openings."""
-import csv
-from bisect import bisect_left
-from collections import defaultdict
 from statistics import mean, median
 from .core import ordered_fills
 
-MINUTE=60000
+from .market_data import HOUR, load
+HORIZONS=(1,2,4,8,12,24,48,72,168,336)
 
 def entries(fills, coin):
     result=[]; seen=set()
@@ -20,59 +18,72 @@ def entries(fills, coin):
         result.append(dict(time=int(f["time"]),side=key[1],price=float(f["px"])))
     return result
 
-def load_candles(path):
-    # CSV close_time_ms is the actual END of the one-minute candle, not its open.
-    with open(path,encoding="utf-8-sig",newline="") as f:
-        rows=[(int(r["close_time_ms"]),float(r["close"])) for r in csv.DictReader(f)]
-    rows.sort()
-    if any(t%MINUTE or p<=0 for t,p in rows) or len({t for t,p in rows})!=len(rows):
-        raise ValueError("Expected unique minute-end UTC timestamps and positive prices")
-    return dict(rows)
+def summarize(samples):
+    returns=[s["net_bps"] for s in samples]
+    gains=sum(x for x in returns if x>0)
+    losses=-sum(x for x in returns if x<0)
+    paired=[s["return_bps"]-s["control_bps"] for s in samples if s["control_bps"] is not None]
+    return dict(n=len(samples),win_rate=sum(x>0 for x in returns)/len(returns) if returns else None,
+        gross_directional_hit_rate=sum(s["return_bps"]>0 for s in samples)/len(samples) if samples else None,
+        mean_net_bps=mean(returns) if returns else None,median_net_bps=median(returns) if returns else None,
+        profit_factor=gains/losses if losses else None,paired_n=len(paired),
+        mean_excess_bps=mean(paired) if paired else None,
+        mean_mfe_bps=mean(s["mfe_bps"] for s in samples) if samples else None,
+        mean_mae_bps=mean(s["mae_bps"] for s in samples) if samples else None)
 
-def forward_study(events,candles,horizons=(5,15,30,60,240,1440),delay_minutes=1,cost_bps=19):
-    """Descriptive event study, not a significance test or copy-trading backtest.
-    Exclude overlapping events separately at each horizon; compare signed returns
-    to same-side, same-hour controls seven days before/after when available.
+def forward_study(events,candles,horizons=HORIZONS,delay_hours=0,cost_bps=19):
+    """Use the next full hourly candle open, never the signal candle's OHLC.
+    Delay zero means rounding up to the next hourly boundary, not instant copying.
     """
+    if delay_hours<0 or cost_bps<0: raise ValueError("Nonnegative delay and cost required")
     out={}
+    def window(t,h,side):
+        bars=[candles.get(t+i*HOUR) for i in range(h)]
+        if not bars or any(b is None for b in bars): return None
+        px=bars[0]["o"]
+        signed=lambda x:side*(x/px-1)*10000
+        favorable=[max(signed(b["h"]),signed(b["l"])) for b in bars]
+        adverse=[min(signed(b["h"]),signed(b["l"])) for b in bars]
+        return dict(entry_price=px,exit_price=bars[-1]["c"],return_bps=signed(bars[-1]["c"]),
+            mfe_bps=max(0,max(favorable)),mae_bps=min(0,min(adverse)),
+            mfe_bar=1+favorable.index(max(favorable)))
     for h in horizons:
         samples=[]; until=-1; missing=overlap=0
         for e in sorted(events,key=lambda e:e["time"]):
-            t=((e["time"]+MINUTE-1)//MINUTE+delay_minutes)*MINUTE
-            end=t+h*MINUTE
+            t=((e["time"]+HOUR-1)//HOUR+delay_hours)*HOUR
+            end=t+h*HOUR
             if t<until: overlap+=1; continue
-            if t not in candles or end not in candles: missing+=1; continue
-            signed=e["side"]*(candles[end]/candles[t]-1)*10000
-            controls=[]
-            for shift in (-7,7):
-                a=t+shift*1440*MINUTE; b=a+h*MINUTE
-                if a in candles and b in candles:
-                    controls.append(e["side"]*(candles[b]/candles[a]-1)*10000)
-            samples.append(dict(entry=e["time"],side=e["side"],execution=t,return_bps=signed,net_bps=signed-cost_bps,control_bps=mean(controls) if controls else None))
+            w=window(t,h,e["side"])
+            if w is None: missing+=1; continue
+            # Nonoverlapping historical same-weekday/hour controls.
+            shift=max(1,(h+167)//168)*168*HOUR
+            controls=[window(t-shift,h,e["side"])]
+            c=[x["return_bps"] for x in controls if x is not None]
+            samples.append(dict(entry=e["time"],side=e["side"],execution=t,
+                delay_minutes=(t-e["time"])/60000,**w,
+                net_bps=w["return_bps"]-cost_bps,control_bps=mean(c) if c else None))
             until=end
-        paired=[s["return_bps"]-s["control_bps"] for s in samples if s["control_bps"] is not None]
-        out[str(h)]=dict(n=len(samples),missing=missing,overlap_excluded=overlap,win_rate=sum(s["net_bps"]>0 for s in samples)/len(samples) if samples else None,mean_net_bps=mean(s["net_bps"] for s in samples) if samples else None,median_net_bps=median(s["net_bps"] for s in samples) if samples else None,paired_n=len(paired),mean_excess_bps=mean(paired) if paired else None,samples=samples)
+        out[str(h)]=dict(**summarize(samples),missing=missing,overlap_excluded=overlap,
+            long=summarize([s for s in samples if s["side"]==1]),
+            short=summarize([s for s in samples if s["side"]==-1]),samples=samples)
     return out
 
-if __name__=="__main__":
-    import argparse,json
-    from pathlib import Path
-    from .core import Store
-    p=argparse.ArgumentParser()
-    p.add_argument("--db",default="data/cache.sqlite")
-    p.add_argument("--coin",default="BTC")
-    p.add_argument("--candles",required=True)
-    p.add_argument("--out",default="reports/anticipation.json")
-    p.add_argument("--delay",type=int,default=1)
-    p.add_argument("--cost-bps",type=float,default=19)
-    a=p.parse_args()
-    if a.delay<0 or a.cost_bps<0: p.error("Delay and cost must be nonnegative")
-    s=Store(a.db); candles=load_candles(a.candles); rows=[]
-    for w in s.wallets():
-        raw=s.get("wallet:"+w)
-        if raw is not None:
-            e=entries(raw["fills"],a.coin)
-            rows.append(dict(wallet=w,coin=a.coin,observed_entries=len(e),coverage_verified=False,study=forward_study(e,candles,delay_minutes=a.delay,cost_bps=a.cost_bps)))
-    dest=Path(a.out); dest.parent.mkdir(parents=True,exist_ok=True)
-    dest.write_text(json.dumps(rows,indent=2),encoding="utf-8")
-    print("Report written",len(rows))
+def report(store,wallets=None,cost_bps=19,delays=(0,1,2,4)):
+    candles=load(store)
+    if not candles: raise RuntimeError("No cached BTC 1h candles. Run market-data --allow-network first.")
+    rows=[]
+    for w in store.wallets() if wallets is None else wallets:
+        raw=store.get("wallet:"+w)
+        if raw is None:
+            rows.append(dict(wallet=w,status="NO_WALLET_CACHE")); continue
+        e=entries(raw["fills"],"BTC")
+        rows.append(dict(wallet=w,observed_entries=len(e),coverage_verified=False,
+            client_fill_cap_reached=len(raw["fills"])>=10000,entries=e,
+            study_by_extra_delay_hours={str(d):forward_study(e,candles,delay_hours=d,cost_bps=cost_bps) for d in delays}))
+    return dict(coin="BTC",interval="1h",source="Hyperliquid perpetual",cost_bps=cost_bps,
+        cached_candles=len(candles),first_candle=min(candles),last_candle=max(candles),
+        limitations=["Descriptive event study, not proof of prediction or insider information.",
+            "Entry uses next hourly open plus extra delay; funding and slippage excluded.",
+            "Missing candles are excluded, not interpolated. MFE and MAE do not imply intrabar ordering.",
+            "Historical same-side controls are not matched for volatility; no significance test.",
+            "Wallet histories unverified; selecting best horizon retrospectively risks overfitting."],wallets=rows)
