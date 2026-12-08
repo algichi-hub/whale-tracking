@@ -9,7 +9,7 @@ from .market_data import load
 from .classification import classify,order_features,validate_classification
 from pathlib import Path
 import json
-from .core import address
+from .core import address,fill_diagnostics
 
 def evaluate(store,cfg,profile="copytrade",classification_cfg=None,wallets=None):
     validate(cfg)
@@ -39,10 +39,10 @@ def evaluate(store,cfg,profile="copytrade",classification_cfg=None,wallets=None)
         score=copy_score(m,cfg,verified=verified)
         labels=classify(m,score,studies,classification_cfg,verified)
         rows.append(dict(wallet=wallet,status=gate["status"],admission=gate,metrics=m,
-            snapshot_end_ms=raw["end"],classification=labels,copy_trade_score=score,anticipation=studies,conviction=signals,simulations=simulations,
+            snapshot_end_ms=raw["end"],fill_audit={**fill_diagnostics(raw),**raw.get("fill_audit",{})},classification=labels,copy_trade_score=score,anticipation=studies,conviction=signals,simulations=simulations,
             coverage_verified=verified))
     rows.sort(key=lambda r:({"ELIGIBLE":0,"REVIEW_REQUIRED":1,"NOT_ELIGIBLE":2,"NO_DATA":3}.get(r["status"],4),-(r.get("copy_trade_score",{}).get("lower_bound") or 0),r["wallet"]))
-    return dict(schema_version=3,profile=profile,configuration=cfg,classification_configuration=classification_cfg,cached_candles=len(candles),wallets=rows,
+    return dict(schema_version=4,profile=profile,configuration=cfg,classification_configuration=classification_cfg,cached_candles=len(candles),wallets=rows,
         limitations=["Research prototype; no trading or network activity.",
         "Unknown risk metrics block eligibility; partial scores are not final ranks.",
         "Conviction equity and cross-wallet confirmation unavailable; historical anticipation not injected to avoid lookahead.",
