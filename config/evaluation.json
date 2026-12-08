@@ -135,13 +135,16 @@
     }
   },
   "weights": {
-    "profit_factor": 20,
+    "profit_factor": 15,
     "expectancy_bps": 10,
-    "drawdown_90d": 30,
+    "drawdown_90d": 15,
+    "adverse_ratio": 15,
+    "exposure": 10,
     "positive_blocks": 10,
     "best_share": 10,
-    "replication_return": 10,
-    "replication_execution": 10
+    "orders_7d": 5,
+    "replication_return": 5,
+    "replication_execution": 5
   },
   "normalization": {
     "profit_factor": [
@@ -156,6 +159,14 @@
       0.3,
       0
     ],
+    "adverse_ratio": [
+      0.75,
+      0
+    ],
+    "exposure": [
+      10,
+      1
+    ],
     "positive_blocks": [
       0,
       3
@@ -163,6 +174,10 @@
     "best_share": [
       1,
       0.15
+    ],
+    "orders_7d": [
+      28,
+      3
     ],
     "replication_return": [
       -0.05,
@@ -211,5 +226,28 @@
     "maintenance_margin": 0.005,
     "min_order": 10,
     "horizon_hours": 24
+  },
+  "cts": {
+    "version": 2,
+    "groups": {
+      "profitability": [
+        "profit_factor",
+        "expectancy_bps"
+      ],
+      "risk": [
+        "drawdown_90d",
+        "adverse_ratio",
+        "exposure"
+      ],
+      "consistency": [
+        "positive_blocks",
+        "best_share"
+      ],
+      "replicability": [
+        "orders_7d",
+        "replication_return",
+        "replication_execution"
+      ]
+    }
   }
 }
