@@ -50,7 +50,7 @@ def metrics(raw):
         drawdown_30d=None,drawdown_90d=None,historical_exposure=None,liquidations=None,
         adverse_ratio=sum(x["adverse"] for x in adds)/len(adds) if adds else None,
         coverage=1 if verified else None,btc_ratio=len({order(f) for f in fs if f["coin"]=="BTC"})/count(90) if count(90) else None,
-        btc_pf=btc.get("profit_factor"),btc_pnl=btc.get("pnl"))
+        btc_pf=btc.get("profit_factor"),btc_pnl=btc.get("pnl"),expectancy_bps=a.get("net_bps"))
     if verified: m["pnl_90d"]=a["portfolio"].get("perpAllTime",{}).get("pnl_change")
     # Incomplete counts are lower bounds; missing coverage cannot prove a max or minimum.
     return m,verified
@@ -63,9 +63,10 @@ def admission(m,rules,verified):
         if not r["enabled"]: status="DISABLED"
         elif v is None: status="UNKNOWN"
         elif not verified and metric in uncertain:
-            status="FAIL" if metric.startswith("orders_") and r["op"]=="max" and v>target else "UNKNOWN"
+            lower=metric.startswith("orders_") or metric in ("active_days","active_weeks")
+            status=("FAIL" if r["op"]=="max" and v>target else "PASS" if r["op"]=="min" and v>=target else "UNKNOWN") if lower else ("PASS" if metric=="last_activity_days" and r["op"]=="max" and v<=target else "UNKNOWN")
         else: status="PASS" if (v>=target if r["op"]=="min" else v<=target) else "FAIL"
-        checks[key]=dict(status=status,observed=v,threshold=target,metric=metric)
+        checks[key]=dict(status=status,observed=v,threshold=target,metric=metric,operator=r["op"],quality="UNKNOWN" if v is None else "LOWER_BOUND" if not verified and (metric.startswith("orders_") or metric in ("active_days","active_weeks")) else "UPPER_BOUND" if not verified and metric=="last_activity_days" else "ESTIMATED" if not verified and metric in uncertain else "VERIFIED")
     statuses={r["status"] for r in checks.values()}
     return dict(status="NOT_ELIGIBLE" if "FAIL" in statuses else "REVIEW_REQUIRED" if "UNKNOWN" in statuses else "ELIGIBLE",checks=checks)
 
