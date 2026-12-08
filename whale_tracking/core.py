@@ -62,44 +62,99 @@ def collect(store,wallet,days=90,allow_network=False):
         complete=False
         if latest<cursor or len(fills)>=10000: break
         cursor=latest+1
-    unique={(f["coin"],f["tid"]):f for f in fills}
-    result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":sorted(unique.values(),key=lambda f:(int(f["time"]),int(f["tid"]))),"coverage_verified":False,"pagination_uncertain":not complete}
+    unique={json.dumps(f,sort_keys=True):f for f in fills}
+    result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":sorted(unique.values(),key=lambda f:int(f["time"])),"coverage_verified":False,"pagination_uncertain":not complete}
     # Free API rolling retention means even an unsaturated result cannot prove full history.
     store.put("wallet:"+wallet,result); store.add(wallet)
     return result
 
+def native_fill(f):
+    coin=f["coin"]
+    return not coin.startswith(("@","#")) and "/" not in coin and ":" not in coin
+
+def ordered_fills(fills):
+    """Recover execution order from position transitions, not opaque trade IDs.
+    A None fill marks an ambiguous group; never invent its order.
+    """
+    from itertools import groupby
+    from decimal import Decimal
+    previous={}
+    def start(f): return Decimal(f["startPosition"])
+    def end(f): return start(f)+Decimal(f["sz"])*(1 if f["side"]=="B" else -1)
+    key=lambda f:(int(f["time"]),f["coin"])
+    for (_,coin),group in groupby(sorted(filter(native_fill,fills),key=key),key=key):
+        pending=list(group); sequence=[]; pos=previous.get(coin)
+        while pending:
+            matches=[f for f in pending if start(f)==pos]
+            if not matches:
+                ends={end(f) for f in pending}
+                matches=[f for f in pending if start(f) not in ends]
+            if len(matches)!=1:
+                break
+            f=matches[0]; pending.remove(f); sequence.append(f); pos=end(f)
+        if pending:
+            previous.pop(coin,None)
+            yield coin,None
+        else:
+            previous[coin]=pos
+            for f in sequence: yield coin,f
+
 def reconstruct(fills):
+    from decimal import Decimal as D
     books={}; trades=[]; adds=[]; uncertain=0
-    for f in sorted(fills,key=lambda x:(int(x["time"]),int(x["tid"]))):
-        coin=f["coin"]
-        if coin.startswith(("@","#")) or "/" in coin or ":" in coin: continue
-        old=float(f["startPosition"]); q=float(f["sz"])*(1 if f["side"]=="B" else -1)
-        px=float(f["px"]); fee=float(f.get("fee",0)); pnl=float(f.get("closedPnl",0)); t=int(f["time"])
-        new=old+q; eps=1e-8
-        b=books.get(coin)
-        if abs(old)<eps:
-            b={"coin":coin,"side":1 if q>0 else -1,"entry":px,"open":t,"pnl":0.0,"size":0.0,"known":True}
-        elif b is None or abs(b["size"]-old)>eps:
-            b={"coin":coin,"side":1 if old>0 else -1,"entry":None,"open":None,"pnl":0.0,"size":old,"known":False}
+    for coin,f in ordered_fills(fills):
+        if f is None:
+            books.pop(coin,None); uncertain+=1; continue
+        old=D(f["startPosition"]); q=D(f["sz"])*(1 if f["side"]=="B" else -1)
+        px=D(f["px"]); fee=D(f.get("fee","0")); pnl=D(f.get("closedPnl","0")); t=int(f["time"])
+        new=old+q; b=books.get(coin)
+        oid=f.get("oid",f["tid"])
+        if old==0:
+            if b is not None: uncertain+=1
+            b={"side":1 if q>0 else -1,"entry":px,"open":t,"pnl":D(0),"size":D(0),"known":True,"orders":{oid:None}}
+        elif b is None or b["size"]!=old:
+            b={"side":1 if old>0 else -1,"entry":None,"open":None,"pnl":D(0),"size":old,"known":False,"orders":{}}
             uncertain+=1
         if old*q>=0:
-            if abs(old)>eps and b["entry"] is not None:
-                adverse=(px-b["entry"])*b["side"]<0
-                adds.append({"coin":coin,"time":t,"adverse":adverse,"increase":abs(q/old)})
+            if old!=0 and b["entry"] is not None:
+                if oid not in b["orders"]:
+                    event={"coin":coin,"time":t,"oid":oid,"adverse":False,"increase":0.0}
+                    b["orders"][oid]=[event,b["entry"],abs(old),D(0),D(0)]
+                    adds.append(event)
+                record=b["orders"][oid]
+                if record is not None:
+                    record[3]+=abs(q); record[4]+=abs(q)*px
+                    record[0]["increase"]=float(record[3]/record[2])
+                    record[0]["adverse"]=(record[4]/record[3]-record[1])*b["side"]<0
                 b["entry"]=(abs(old)*b["entry"]+abs(q)*px)/abs(new)
             b["pnl"]-=fee
         else:
             closing=min(abs(old),abs(q))
             b["pnl"]+=pnl-fee*closing/abs(q)
-            if abs(new)<eps or old*new<0:
+            if new==0 or old*new<0:
                 if b["known"]:
-                    trades.append({"coin":coin,"side":b["side"],"open":b["open"],"close":t,"pnl":b["pnl"]})
+                    trades.append({"coin":coin,"side":b["side"],"open":b["open"],"close":t,"pnl":float(b["pnl"])})
                 if old*new<0:
-                    b={"coin":coin,"side":1 if new>0 else -1,"entry":px,"open":t,"pnl":-fee*(1-closing/abs(q)),"known":True}
+                    b={"side":1 if new>0 else -1,"entry":px,"open":t,"pnl":-fee*(1-closing/abs(q)),"known":True,"orders":{oid:None}}
         b["size"]=new
-        if abs(new)<eps: books.pop(coin,None)
+        if new==0: books.pop(coin,None)
         else: books[coin]=b
     return trades,adds,uncertain
+
+def fill_diagnostics(raw):
+    fills=[f for f in raw["fills"] if native_fill(f)]
+    stamp=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).isoformat()
+    first=min((int(f["time"]) for f in fills),default=None)
+    last=max((int(f["time"]) for f in fills),default=None)
+    return {"raw_fills":len(raw["fills"]),"native_fills":len(fills),
+            "unique_native_orders":len({(f["coin"],f.get("oid",f["tid"])) for f in fills}),
+            "active_fill_days":len({int(f["time"])//86400000 for f in fills}),
+            "first_native_fill_utc":stamp(first) if first is not None else None,
+            "last_native_fill_utc":stamp(last) if last is not None else None,
+            "days_since_last_fill_at_collection":round((raw["end"]-last)/86400000,2) if last is not None else None,
+            "pagination_uncertain":raw.get("pagination_uncertain",True),
+            "client_fill_cap_reached":len(raw["fills"])>=10000,
+            "fill_pnl_ex_funding":sum(float(f["closedPnl"])-float(f.get("fee",0)) for f in fills) if all(f.get("feeToken","USDC")=="USDC" for f in fills) else None}
 
 def metrics(trades,adds,config,coverage_verified=False):
     values=[t["pnl"] for t in trades]
