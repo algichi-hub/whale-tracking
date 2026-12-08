@@ -1,1 +1,29 @@
 # whale-tracking
+
+Local read-only Hyperliquid wallet research. Python 3.10+, standard library only. SQLite cache, no Neon, no trading execution, no paid requests.
+
+## Quick start (PowerShell)
+
+```powershell
+git clone https://github.com/algichi-hub/whale-tracking.git
+cd whale-tracking
+python -m whale_tracking plan
+python -m unittest discover -s tests -v
+```
+
+Create data/wallets.txt with one public address per line, then:
+
+```powershell
+python -m whale_tracking collect --file data/wallets.txt --allow-network
+python -m whale_tracking report
+```
+
+Alternatively import an authorized screener export (JSON array or data/rows array):
+```powershell
+python -m whale_tracking import-screen data/screener.json
+```
+
+The plan command prints a proposed Hyperdash MCP query, never executes it. Network collection is explicitly opt-in and only contacts the free Hyperliquid info endpoint. SQLite stores raw responses. Reports are CSV and JSON in reports/. Do not commit data or reports.
+
+## V1 scope
+Round-trip reconstruction, partial closes, flips, adverse adds, win rate, profit factor, concentration and trimmed profit factor, active closing days and weeks. Funding excluded from trade PnL. History coverage is unverified by design due to public API retention. No automatic candidate approval or numerical ranking yet. Drawdown and capital history are collected but not scored. No copy simulation or anticipation analysis yet. Screener import registers addresses, does not rank or filter imported rows. All thresholds are research hypotheses. No inference of insider information or common ownership from trading patterns alone.
