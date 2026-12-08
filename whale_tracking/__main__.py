@@ -2,6 +2,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+from .advanced import analyze
 from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
 
 def main():
@@ -13,6 +14,7 @@ def main():
     i=sub.add_parser("import-screen"); i.add_argument("path")
     c=sub.add_parser("collect"); c.add_argument("--file"); c.add_argument("--allow-network",action="store_true")
     r=sub.add_parser("report"); r.add_argument("--out",default="reports")
+    v=sub.add_parser("advanced"); v.add_argument("--out",default="reports")
     a=p.parse_args()
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
@@ -35,6 +37,14 @@ def main():
             try: collect(s,w,cfg["days"],a.allow_network); print(w,"OK")
             except Exception as e: failures+=1; print(w,"ERROR",str(e))
         if failures: raise SystemExit(1)
+    elif a.cmd=="advanced":
+        out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
+        rows=[]
+        for w in s.wallets():
+            raw=s.get("wallet:"+w)
+            if raw is not None: rows.append({"wallet":w,**analyze(raw)})
+        (out/"advanced.json").write_text(json.dumps(rows,indent=2),encoding="utf-8")
+        print("Advanced report written",len(rows))
     else:
         out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
         rows=[]
