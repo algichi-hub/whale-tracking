@@ -3,7 +3,7 @@ import csv
 from pathlib import Path
 
 def tables(report):
-    wallets=[]; labels=[]; checks=[]; studies=[]; simulations=[]; signals=[]; cts=[]
+    wallets=[]; labels=[]; checks=[]; studies=[]; simulations=[]; signals=[]; cts=[]; audits=[]; blocks=[]
     for row in report["wallets"]:
         w=row["wallet"]; base=dict(wallet=w,profile=report["profile"])
         score=row.get("copy_trade_score",{})
@@ -15,6 +15,10 @@ def tables(report):
             cts_high=score.get("upper_bound"),cts_coverage=score.get("coverage_pct"),cts_verified_coverage=score.get("verified_coverage_pct"),
             cts_provisional_points=score.get("provisional_points"),cts_status=score.get("status"),**m,
             **{"label_"+k:v["label"] for k,v in dimensions.items()}))
+        audit=row.get("metrics",{}).get("portfolio_audit",{})
+        if audit:
+            audits.append(dict(**base,**row.get("fill_audit",{}),portfolio_source=audit["source"],portfolio_first_sample=audit["first_sample"],portfolio_last_sample=audit["last_sample"],portfolio_end_lag_hours=audit["end_lag_hours"]))
+            for i,b in enumerate(audit["blocks"]): blocks.append(dict(**base,block=i+1,quality="ESTIMATED" if b else "UNKNOWN",**(b or {})))
         for k,v in score.get("details",{}).items():
             cts.append(dict(**base,metric=k,**{a:b for a,b in v.items() if a!="normalization"},
                 normalization_zero=v["normalization"][0],normalization_full=v["normalization"][1]))
@@ -33,7 +37,7 @@ def tables(report):
                 added_notional_usd=e.get("added_notional_usd"),increase_pct=e.get("increase_pct"),
                 window_hours=e.get("window_hours"),score=s["score"],observed_only_score=s["observed_only_score"],
                 lower_bound=s["lower_bound"],upper_bound=s["upper_bound"],coverage_pct=s["coverage_pct"]))
-    return dict(wallets=wallets,labels=labels,admission=checks,anticipation=studies,simulations=simulations,signals=signals,cts_components=cts)
+    return dict(wallets=wallets,labels=labels,admission=checks,anticipation=studies,simulations=simulations,signals=signals,cts_components=cts,coverage=audits,portfolio_blocks=blocks)
 
 def export_tables(report,directory):
     directory=Path(directory); directory.mkdir(parents=True,exist_ok=True)
