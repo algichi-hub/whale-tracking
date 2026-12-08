@@ -3,7 +3,7 @@ import csv
 from pathlib import Path
 
 def tables(report):
-    wallets=[]; labels=[]; checks=[]; studies=[]; simulations=[]; signals=[]
+    wallets=[]; labels=[]; checks=[]; studies=[]; simulations=[]; signals=[]; cts=[]
     for row in report["wallets"]:
         w=row["wallet"]; base=dict(wallet=w,profile=report["profile"])
         score=row.get("copy_trade_score",{})
@@ -12,8 +12,12 @@ def tables(report):
         wallets.append(dict(**base,status=row["status"],snapshot_end_ms=row.get("snapshot_end_ms"),
             coverage_verified=row.get("coverage_verified"),cts=score.get("score"),
             cts_observed=score.get("observed_only_score"),cts_low=score.get("lower_bound"),
-            cts_high=score.get("upper_bound"),cts_coverage=score.get("coverage_pct"),**m,
+            cts_high=score.get("upper_bound"),cts_coverage=score.get("coverage_pct"),cts_verified_coverage=score.get("verified_coverage_pct"),
+            cts_provisional_points=score.get("provisional_points"),cts_status=score.get("status"),**m,
             **{"label_"+k:v["label"] for k,v in dimensions.items()}))
+        for k,v in score.get("details",{}).items():
+            cts.append(dict(**base,metric=k,**{a:b for a,b in v.items() if a!="normalization"},
+                normalization_zero=v["normalization"][0],normalization_full=v["normalization"][1]))
         for k,v in dimensions.items(): labels.append(dict(**base,dimension=k,**v))
         for k,v in row.get("admission",{}).get("checks",{}).items(): checks.append(dict(**base,filter=k,**v))
         for kind,s in row.get("anticipation",{}).items():
@@ -29,7 +33,7 @@ def tables(report):
                 added_notional_usd=e.get("added_notional_usd"),increase_pct=e.get("increase_pct"),
                 window_hours=e.get("window_hours"),score=s["score"],observed_only_score=s["observed_only_score"],
                 lower_bound=s["lower_bound"],upper_bound=s["upper_bound"],coverage_pct=s["coverage_pct"]))
-    return dict(wallets=wallets,labels=labels,admission=checks,anticipation=studies,simulations=simulations,signals=signals)
+    return dict(wallets=wallets,labels=labels,admission=checks,anticipation=studies,simulations=simulations,signals=signals,cts_components=cts)
 
 def export_tables(report,directory):
     directory=Path(directory); directory.mkdir(parents=True,exist_ok=True)
