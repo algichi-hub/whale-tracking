@@ -3,6 +3,7 @@ import csv
 import json
 from pathlib import Path
 from .advanced import analyze
+from .evaluation import evaluate
 from .market_data import sync
 from .anticipation import report as anticipation_report
 from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
@@ -20,11 +21,18 @@ def main():
     md=sub.add_parser("market-data"); md.add_argument("--coin",choices=["BTC"],default="BTC"); md.add_argument("--interval",choices=["1h"],default="1h"); md.add_argument("--days",type=int,default=120); md.add_argument("--allow-network",action="store_true")
     ant=sub.add_parser("anticipation"); ant.add_argument("--wallet",action="append"); ant.add_argument("--cost-bps",type=float,default=19); ant.add_argument("--out",default="reports/anticipation.json")
     ant.add_argument("--min-add-pct",type=float,default=25); ant.add_argument("--min-add-usd",type=float,default=100000)
+    ev=sub.add_parser("evaluate"); ev.add_argument("--profile",default="copytrade",choices=["copytrade","swing_btc","selective"]); ev.add_argument("--evaluation-config",default="config/evaluation.json"); ev.add_argument("--out",default="reports/evaluation.json")
     a=p.parse_args()
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
         print(json.dumps({"tool":"trader_screener","arguments":cfg["query"],"execute":False,"credit_cost":"unknown"},indent=2)); return
     s=Store(a.db)
+    if a.cmd=="evaluate":
+        ec=json.loads(Path(a.evaluation_config).read_text(encoding="utf-8"))
+        result=evaluate(s,ec,a.profile)
+        dest=Path(a.out); dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_text(json.dumps(result,indent=2,allow_nan=False),encoding="utf-8")
+        print("Evaluation written",dest); return
     if a.cmd=="market-data":
         print(json.dumps(sync(s,a.days,a.allow_network),indent=2)); return
     if a.cmd=="anticipation":
