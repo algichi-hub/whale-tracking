@@ -3,6 +3,8 @@ import csv
 import json
 from pathlib import Path
 from .advanced import analyze
+from .market_data import sync
+from .anticipation import report as anticipation_report
 from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
 
 def main():
@@ -15,11 +17,22 @@ def main():
     c=sub.add_parser("collect"); c.add_argument("--file"); c.add_argument("--allow-network",action="store_true")
     r=sub.add_parser("report"); r.add_argument("--out",default="reports")
     v=sub.add_parser("advanced"); v.add_argument("--out",default="reports")
+    md=sub.add_parser("market-data"); md.add_argument("--coin",choices=["BTC"],default="BTC"); md.add_argument("--interval",choices=["1h"],default="1h"); md.add_argument("--days",type=int,default=120); md.add_argument("--allow-network",action="store_true")
+    ant=sub.add_parser("anticipation"); ant.add_argument("--wallet",action="append"); ant.add_argument("--cost-bps",type=float,default=19); ant.add_argument("--out",default="reports/anticipation.json")
     a=p.parse_args()
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
         print(json.dumps({"tool":"trader_screener","arguments":cfg["query"],"execute":False,"credit_cost":"unknown"},indent=2)); return
     s=Store(a.db)
+    if a.cmd=="market-data":
+        print(json.dumps(sync(s,a.days,a.allow_network),indent=2)); return
+    if a.cmd=="anticipation":
+        if a.cost_bps<0: p.error("cost-bps must be nonnegative")
+        wallets=[address(w) for w in a.wallet] if a.wallet else None
+        result=anticipation_report(s,wallets,a.cost_bps)
+        dest=Path(a.out); dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_text(json.dumps(result,indent=2),encoding="utf-8")
+        print("Report written",dest); return
     if a.cmd=="import-screen":
         raw=json.loads(Path(a.path).read_text(encoding="utf-8-sig"))
         rows=raw if isinstance(raw,list) else raw.get("data",raw.get("rows"))
