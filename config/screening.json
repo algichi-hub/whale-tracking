@@ -23,5 +23,11 @@
   "max_top5_share": 0.4,
   "min_trimmed_pf": 1.3,
   "max_drawdown": 0.2,
-  "capital_usdc": 100
+  "capital_usdc": 100,
+  "network": {
+    "budget": 900,
+    "retries": 5,
+    "base_delay": 15
+  },
+  "overlap_hours": 24
 }
