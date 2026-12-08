@@ -1,0 +1,8 @@
+data/
+reports/
+.env
+.env.*
+*.sqlite*
+__pycache__/
+.venv/
+*.pyc
