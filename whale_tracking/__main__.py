@@ -25,11 +25,13 @@ def main():
     ev=sub.add_parser("evaluate"); ev.add_argument("--profile",default="copytrade",choices=["copytrade","swing_btc","selective"]); ev.add_argument("--evaluation-config",default="config/evaluation.json"); ev.add_argument("--out",default="reports/evaluation.json")
     ev.add_argument("--wallet",action="append"); ev.add_argument("--classification-config",default="config/classification.json"); ev.add_argument("--tables-dir")
     c.add_argument("--wallet",action="append"); c.add_argument("--only-new",action="store_true")
+    c.add_argument("--full-refresh",action="store_true")
+    c.add_argument("--overlap-hours",type=int,default=None)
     a=p.parse_args()
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
         print(json.dumps({"tool":"trader_screener","arguments":cfg["query"],"execute":False,"credit_cost":"unknown"},indent=2)); return
-    s=Store(a.db)
+    s=Store(a.db,network=cfg.get("network"))
     if a.cmd=="evaluate":
         ec=json.loads(Path(a.evaluation_config).read_text(encoding="utf-8"))
         cc=json.loads(Path(a.classification_config).read_text(encoding="utf-8"))
@@ -62,11 +64,14 @@ def main():
             for line in Path(a.file).read_text(encoding="utf-8-sig").splitlines():
                 if line.strip() and not line.strip().startswith("#"): selected.append(address(line.strip()))
         for w in selected: s.add(w)
-        failures=0
-        for w in sorted(set(selected)) if selected else s.wallets():
+        failures=0; targets=sorted(set(selected)) if selected else s.wallets()
+        for i,w in enumerate(targets,1):
             if a.only_new and s.get("wallet:"+w) is not None: print(w,"CACHED"); continue
-            try: collect(s,w,cfg["days"],a.allow_network); print(w,"OK")
+            try:
+                result=collect(s,w,cfg["days"],a.allow_network,full_refresh=a.full_refresh,overlap_hours=a.overlap_hours if a.overlap_hours is not None else cfg.get("overlap_hours",24))
+                print(f"[{i}/{len(targets)}]",w,"OK",result["fill_audit"]["mode"],"fills",len(result["fills"]),flush=True)
             except Exception as e: failures+=1; print(w,"ERROR",str(e))
+        print("Network attempts:",s.limiter.requests,"Retries:",s.limiter.retry_count,"Wait seconds:",round(s.limiter.wait_seconds,1),"Failed wallets:",failures)
         if failures: raise SystemExit(1)
     elif a.cmd=="advanced":
         out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
