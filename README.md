@@ -27,3 +27,6 @@ The plan command prints a proposed Hyperdash MCP query, never executes it. Netwo
 
 ## V1 scope
 Round-trip reconstruction, partial closes, flips, adverse adds, win rate, profit factor, concentration and trimmed profit factor, active closing days and weeks. Funding excluded from trade PnL. History coverage is unverified by design due to public API retention. No automatic candidate approval or numerical ranking yet. Drawdown and capital history are collected but not scored. No copy simulation or anticipation analysis yet. Screener import registers addresses, does not rank or filter imported rows. All thresholds are research hypotheses. No inference of insider information or common ownership from trading patterns alone.
+
+## Reconstruction fix
+Existing SQLite caches can be reprocessed offline with `python -m whale_tracking report`. Same-timestamp fills are chained by exact position sizes, not trade IDs. Ambiguous groups are discarded conservatively. Adverse additions are counted per order, not per partial fill. Reports include native fill count, unique orders, active fill days, first/last timestamps, client cap and pagination warnings, and realized fill PnL excluding funding. A last-fill gap alone does not prove missing data; the client cap does indicate collection stopped early. Coverage remains unverified. No paid queries.
