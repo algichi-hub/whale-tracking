@@ -3,6 +3,7 @@ import json
 import time
 from math import isfinite
 from urllib.request import Request, urlopen
+from .network import RateLimiter,request_json
 
 HOUR=3600000
 DAY=24*HOUR
@@ -39,11 +40,9 @@ def ranges(missing,limit=1000):
         b=t
     yield a,b+HOUR
 
-def request(start,end):
+def request(start,end,limiter=None):
     payload={"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":start,"endTime":end-1}}
-    req=Request("https://api.hyperliquid.xyz/info",data=json.dumps(payload).encode(),headers={"Content-Type":"application/json"})
-    with urlopen(req,timeout=30) as response:
-        return json.load(response)
+    return request_json(payload,limiter or RateLimiter(),opener=urlopen)
 
 def sync(store,days=120,allow_network=False,now=None):
     if not 1<=days<=200: raise ValueError("days must be 1..200")
@@ -54,7 +53,7 @@ def sync(store,days=120,allow_network=False,now=None):
     calls=0
     if allow_network:
         for a,b in ranges(missing):
-            rows=request(a,b); calls+=1
+            rows=request(a,b,store.limiter); calls+=1
             if not isinstance(rows,list): raise ValueError("Unexpected candle response")
             valid={}
             for row in rows:
@@ -63,5 +62,4 @@ def sync(store,days=120,allow_network=False,now=None):
             with store.db:
                 store.db.executemany("INSERT OR REPLACE INTO market_candles VALUES (?,?,?)",[(SOURCE,t,json.dumps(p)) for t,p in valid.items()])
             cached.update(valid)
-            time.sleep(.25)
     return {"source":SOURCE,"start_ms":start,"end_ms":end,"expected":days*24,"available":len(cached),"missing":days*24-len(cached),"network_calls":calls}
