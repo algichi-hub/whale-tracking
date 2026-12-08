@@ -1,0 +1,570 @@
+{
+  "version": 1,
+  "profiles": {
+    "copytrade": {
+      "orders_7d": {
+        "enabled": true,
+        "op": "max",
+        "value": 14,
+        "metric": "orders_7d"
+      },
+      "orders_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 60,
+        "metric": "orders_30d"
+      },
+      "orders_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 180,
+        "metric": "orders_90d"
+      },
+      "min_orders_90d": {
+        "enabled": true,
+        "op": "min",
+        "value": 15,
+        "metric": "orders_90d"
+      },
+      "active_days": {
+        "enabled": true,
+        "op": "min",
+        "value": 20,
+        "metric": "active_days"
+      },
+      "active_weeks": {
+        "enabled": true,
+        "op": "min",
+        "value": 8,
+        "metric": "active_weeks"
+      },
+      "last_activity_days": {
+        "enabled": true,
+        "op": "max",
+        "value": 7,
+        "metric": "last_activity_days"
+      },
+      "median_hold_hours": {
+        "enabled": true,
+        "op": "min",
+        "value": 4,
+        "metric": "median_hold_hours"
+      },
+      "pnl_30d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_30d"
+      },
+      "pnl_90d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_90d"
+      },
+      "win_rate": {
+        "enabled": true,
+        "op": "min",
+        "value": 0.4,
+        "metric": "win_rate"
+      },
+      "profit_factor": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.8,
+        "metric": "profit_factor"
+      },
+      "positive_blocks": {
+        "enabled": true,
+        "op": "min",
+        "value": 2,
+        "metric": "positive_blocks"
+      },
+      "trimmed_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.2,
+        "metric": "trimmed_pf"
+      },
+      "best_share": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.5,
+        "metric": "best_share"
+      },
+      "equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 1000000,
+        "metric": "equity"
+      },
+      "perp_equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 100000,
+        "metric": "perp_equity"
+      },
+      "drawdown_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.15,
+        "metric": "drawdown_30d"
+      },
+      "drawdown_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.25,
+        "metric": "drawdown_90d"
+      },
+      "exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 3,
+        "metric": "exposure"
+      },
+      "historical_exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 5,
+        "metric": "historical_exposure"
+      },
+      "adverse_ratio": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.3,
+        "metric": "adverse_ratio"
+      },
+      "liquidations": {
+        "enabled": true,
+        "op": "max",
+        "value": 0,
+        "metric": "liquidations"
+      },
+      "coverage": {
+        "enabled": true,
+        "op": "min",
+        "value": 1,
+        "metric": "coverage"
+      },
+      "btc_ratio": {
+        "enabled": true,
+        "op": "min",
+        "value": 0.5,
+        "metric": "btc_ratio"
+      },
+      "btc_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.5,
+        "metric": "btc_pf"
+      },
+      "btc_pnl": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "btc_pnl"
+      }
+    },
+    "swing_btc": {
+      "orders_7d": {
+        "enabled": true,
+        "op": "max",
+        "value": 10,
+        "metric": "orders_7d"
+      },
+      "orders_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 60,
+        "metric": "orders_30d"
+      },
+      "orders_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 180,
+        "metric": "orders_90d"
+      },
+      "min_orders_90d": {
+        "enabled": true,
+        "op": "min",
+        "value": 15,
+        "metric": "orders_90d"
+      },
+      "active_days": {
+        "enabled": true,
+        "op": "min",
+        "value": 20,
+        "metric": "active_days"
+      },
+      "active_weeks": {
+        "enabled": true,
+        "op": "min",
+        "value": 8,
+        "metric": "active_weeks"
+      },
+      "last_activity_days": {
+        "enabled": true,
+        "op": "max",
+        "value": 7,
+        "metric": "last_activity_days"
+      },
+      "median_hold_hours": {
+        "enabled": true,
+        "op": "min",
+        "value": 4,
+        "metric": "median_hold_hours"
+      },
+      "pnl_30d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_30d"
+      },
+      "pnl_90d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_90d"
+      },
+      "win_rate": {
+        "enabled": true,
+        "op": "min",
+        "value": 0.35,
+        "metric": "win_rate"
+      },
+      "profit_factor": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.8,
+        "metric": "profit_factor"
+      },
+      "positive_blocks": {
+        "enabled": true,
+        "op": "min",
+        "value": 2,
+        "metric": "positive_blocks"
+      },
+      "trimmed_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.2,
+        "metric": "trimmed_pf"
+      },
+      "best_share": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.5,
+        "metric": "best_share"
+      },
+      "equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 1000000,
+        "metric": "equity"
+      },
+      "perp_equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 100000,
+        "metric": "perp_equity"
+      },
+      "drawdown_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.15,
+        "metric": "drawdown_30d"
+      },
+      "drawdown_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.25,
+        "metric": "drawdown_90d"
+      },
+      "exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 3,
+        "metric": "exposure"
+      },
+      "historical_exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 5,
+        "metric": "historical_exposure"
+      },
+      "adverse_ratio": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.3,
+        "metric": "adverse_ratio"
+      },
+      "liquidations": {
+        "enabled": true,
+        "op": "max",
+        "value": 0,
+        "metric": "liquidations"
+      },
+      "coverage": {
+        "enabled": true,
+        "op": "min",
+        "value": 1,
+        "metric": "coverage"
+      },
+      "btc_ratio": {
+        "enabled": true,
+        "op": "min",
+        "value": 0.75,
+        "metric": "btc_ratio"
+      },
+      "btc_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.5,
+        "metric": "btc_pf"
+      },
+      "btc_pnl": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "btc_pnl"
+      }
+    },
+    "selective": {
+      "orders_7d": {
+        "enabled": true,
+        "op": "max",
+        "value": 14,
+        "metric": "orders_7d"
+      },
+      "orders_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 60,
+        "metric": "orders_30d"
+      },
+      "orders_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 180,
+        "metric": "orders_90d"
+      },
+      "min_orders_90d": {
+        "enabled": false,
+        "op": "min",
+        "value": 15,
+        "metric": "orders_90d"
+      },
+      "active_days": {
+        "enabled": false,
+        "op": "min",
+        "value": 20,
+        "metric": "active_days"
+      },
+      "active_weeks": {
+        "enabled": false,
+        "op": "min",
+        "value": 8,
+        "metric": "active_weeks"
+      },
+      "last_activity_days": {
+        "enabled": true,
+        "op": "max",
+        "value": 7,
+        "metric": "last_activity_days"
+      },
+      "median_hold_hours": {
+        "enabled": false,
+        "op": "min",
+        "value": 4,
+        "metric": "median_hold_hours"
+      },
+      "pnl_30d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_30d"
+      },
+      "pnl_90d": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "pnl_90d"
+      },
+      "win_rate": {
+        "enabled": false,
+        "op": "min",
+        "value": 0.4,
+        "metric": "win_rate"
+      },
+      "profit_factor": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.8,
+        "metric": "profit_factor"
+      },
+      "positive_blocks": {
+        "enabled": true,
+        "op": "min",
+        "value": 2,
+        "metric": "positive_blocks"
+      },
+      "trimmed_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.2,
+        "metric": "trimmed_pf"
+      },
+      "best_share": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.5,
+        "metric": "best_share"
+      },
+      "equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 1000000,
+        "metric": "equity"
+      },
+      "perp_equity": {
+        "enabled": true,
+        "op": "min",
+        "value": 100000,
+        "metric": "perp_equity"
+      },
+      "drawdown_30d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.15,
+        "metric": "drawdown_30d"
+      },
+      "drawdown_90d": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.25,
+        "metric": "drawdown_90d"
+      },
+      "exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 3,
+        "metric": "exposure"
+      },
+      "historical_exposure": {
+        "enabled": true,
+        "op": "max",
+        "value": 5,
+        "metric": "historical_exposure"
+      },
+      "adverse_ratio": {
+        "enabled": true,
+        "op": "max",
+        "value": 0.3,
+        "metric": "adverse_ratio"
+      },
+      "liquidations": {
+        "enabled": true,
+        "op": "max",
+        "value": 0,
+        "metric": "liquidations"
+      },
+      "coverage": {
+        "enabled": true,
+        "op": "min",
+        "value": 1,
+        "metric": "coverage"
+      },
+      "btc_ratio": {
+        "enabled": true,
+        "op": "min",
+        "value": 0.5,
+        "metric": "btc_ratio"
+      },
+      "btc_pf": {
+        "enabled": true,
+        "op": "min",
+        "value": 1.5,
+        "metric": "btc_pf"
+      },
+      "btc_pnl": {
+        "enabled": true,
+        "op": "min",
+        "value": 0,
+        "metric": "btc_pnl"
+      }
+    }
+  },
+  "weights": {
+    "profit_factor": 20,
+    "drawdown_90d": 25,
+    "positive_blocks": 20,
+    "median_hold_hours": 15,
+    "best_share": 10,
+    "adverse_ratio": 10
+  },
+  "normalization": {
+    "profit_factor": [
+      1,
+      4
+    ],
+    "drawdown_90d": [
+      0.3,
+      0
+    ],
+    "positive_blocks": [
+      0,
+      3
+    ],
+    "median_hold_hours": [
+      0,
+      24
+    ],
+    "best_share": [
+      1,
+      0.15
+    ],
+    "adverse_ratio": [
+      0.6,
+      0
+    ]
+  },
+  "anticipation": {
+    "horizon_hours": 24,
+    "train_fraction": 0.7,
+    "min_controls": 3,
+    "confidence_k": 10
+  },
+  "conviction": {
+    "windows": [
+      1,
+      4,
+      12,
+      24,
+      72
+    ],
+    "min_pct": 25,
+    "min_usd": 100000,
+    "weights": {
+      "relative": 20,
+      "equity": 25,
+      "unusual": 20,
+      "anticipation": 20,
+      "context": 10,
+      "confirmation": 5
+    }
+  },
+  "simulation": {
+    "capital": 100,
+    "leverage": 2,
+    "allocation": 0.25,
+    "cost_bps": 19,
+    "slippage_bps": 5,
+    "funding_bps_8h": 1,
+    "delay_hours": 1,
+    "stop_pct": 2,
+    "take_pct": 4,
+    "maintenance_margin": 0.005,
+    "min_order": 10,
+    "horizon_hours": 24
+  }
+}
