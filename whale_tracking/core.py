@@ -103,7 +103,7 @@ def native_fill(f):
     coin=f["coin"]
     return not coin.startswith(("@","#")) and "/" not in coin and ":" not in coin
 
-def ordered_fills(fills):
+def ordered_fills(fills, predicate=native_fill):
     """Recover execution order from position transitions, not opaque trade IDs.
     A None fill marks an ambiguous group; never invent its order.
     """
@@ -113,7 +113,7 @@ def ordered_fills(fills):
     def start(f): return Decimal(f["startPosition"])
     def end(f): return start(f)+Decimal(f["sz"])*(1 if f["side"]=="B" else -1)
     key=lambda f:(int(f["time"]),f["coin"])
-    for (_,coin),group in groupby(sorted(filter(native_fill,fills),key=key),key=key):
+    for (_,coin),group in groupby(sorted(filter(predicate,fills),key=key),key=key):
         pending=list(group); sequence=[]; pos=previous.get(coin)
         while pending:
             matches=[f for f in pending if start(f)==pos]
@@ -130,10 +130,10 @@ def ordered_fills(fills):
             previous[coin]=pos
             for f in sequence: yield coin,f
 
-def reconstruct(fills):
+def reconstruct(fills, predicate=native_fill):
     from decimal import Decimal as D
     books={}; trades=[]; adds=[]; uncertain=0
-    for coin,f in ordered_fills(fills):
+    for coin,f in ordered_fills(fills,predicate):
         if f is None:
             books.pop(coin,None); uncertain+=1; continue
         old=D(f["startPosition"]); q=D(f["sz"])*(1 if f["side"]=="B" else -1)
