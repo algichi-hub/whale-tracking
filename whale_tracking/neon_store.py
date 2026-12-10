@@ -1,0 +1,119 @@
+"""Normalized PostgreSQL backend. No local database and no duplicate raw fill blobs."""
+import os
+from datetime import datetime, timezone
+from decimal import Decimal
+from .core import address
+from .network import RateLimiter
+
+def stamp(ms):
+    return datetime.fromtimestamp(int(ms)/1000, timezone.utc)
+
+def fill_record(wallet, f):
+    if f.get("tid") is None or f.get("side") not in ("B","A"):
+        raise ValueError("Invalid execution identity or side")
+    return (address(wallet),"hyperliquid",f["coin"],str(f["tid"]),stamp(f["time"]),
+        "buy" if f["side"]=="B" else "sell",Decimal(str(f["sz"])),Decimal(str(f["px"])),
+        Decimal(str(f["startPosition"])),Decimal(str(f.get("closedPnl",0))),
+        Decimal(str(f.get("fee",0))),str(f["oid"]) if f.get("oid") is not None else None,
+        f.get("dir"),f.get("feeToken","USDC"))
+
+def fill_dict(row):
+    market,tid,t,side,sz,px,start,pnl,fee,oid,direction,token=row
+    f=dict(coin=market,tid=int(tid),time=int(t.timestamp()*1000),side="B" if side=="buy" else "A",
+        sz=str(sz),px=str(px),startPosition=str(start),closedPnl=str(pnl),fee=str(fee),
+        feeToken=token or "USDC")
+    if oid is not None: f["oid"]=int(oid)
+    if direction is not None: f["dir"]=direction
+    return f
+
+class NeonStore:
+    def __init__(self, dsn=None, network=None):
+        import psycopg
+        from psycopg.types.json import Jsonb
+        dsn=dsn or os.environ.get("DATABASE_URL")
+        if not dsn: raise RuntimeError("DATABASE_URL is required")
+        self.db=psycopg.connect(dsn,sslmode="verify-full",connect_timeout=15,autocommit=True)
+        self.json=Jsonb
+        self.limiter=RateLimiter(**(network or {}))
+        self.cache={}
+    def close(self):
+        self.db.close()
+    def add(self,wallet):
+        self.db.execute("INSERT INTO whale.wallets(address) VALUES (%s) ON CONFLICT DO NOTHING",(address(wallet),))
+    def wallets(self):
+        return [r[0] for r in self.db.execute("SELECT address FROM whale.active_wallets ORDER BY address")]
+    def _fills(self,wallet,start=None,end=None):
+        sql="""SELECT market,fill_id,executed_at,side,size,price,start_position,closed_pnl_usd,fee_usd,order_id,direction,fee_token
+            FROM whale.fills WHERE address=%s AND source='hyperliquid'"""
+        args=[address(wallet)]
+        if start is not None: sql+=" AND executed_at >= %s"; args.append(stamp(start))
+        if end is not None: sql+=" AND executed_at <= %s"; args.append(stamp(end))
+        return [fill_dict(r) for r in self.db.execute(sql+" ORDER BY executed_at,market,fill_id",args)]
+    def _write_fills(self,wallet,fills):
+        self.add(wallet)
+        with self.db.cursor() as cur:
+            cur.executemany("""INSERT INTO whale.fills(address,source,market,fill_id,executed_at,side,size,price,start_position,closed_pnl_usd,fee_usd,order_id,direction,fee_token)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(address,source,market,fill_id) DO NOTHING""",
+                [fill_record(wallet,f) for f in fills])
+    def put(self,key,payload):
+        import time
+        if key.startswith("fills_archive:"):
+            with self.db.transaction(): self._write_fills(key.split(":",1)[1],payload)
+        elif key.startswith("wallet:"):
+            w=key.split(":",1)[1]; meta={k:v for k,v in payload.items() if k!="fills"}
+            with self.db.transaction():
+                self._write_fills(w,payload["fills"])
+                self.db.execute("""INSERT INTO whale.wallet_collection(address,window_start_ms,window_end_ms,metadata)
+                    VALUES (%s,%s,%s,%s) ON CONFLICT(address) DO UPDATE SET
+                    window_start_ms=excluded.window_start_ms,window_end_ms=excluded.window_end_ms,
+                    metadata=excluded.metadata,updated_at=now()
+                    WHERE excluded.window_end_ms>=whale.wallet_collection.window_end_ms""",
+                    (w,payload["start"],payload["end"],self.json(meta)))
+        elif key.startswith("collect_checkpoint:"):
+            w=key.split(":",1)[1]
+            with self.db.transaction():
+                self.add(w)
+                meta=dict(payload or {})
+                if "fills" in meta:
+                    fs=meta.pop("fills"); self._write_fills(w,fs)
+                    meta["fill_ids"]=[[f["coin"],str(f["tid"])] for f in fs]
+                self.db.execute("""INSERT INTO whale.collection_progress(address,metadata) VALUES (%s,%s)
+                    ON CONFLICT(address) DO UPDATE SET metadata=excluded.metadata,updated_at=now()""",(w,self.json(meta)))
+        else:
+            # API response cache is process-local; never store duplicate JSON in Neon.
+            self.cache[key]=(time.time(),payload)
+    def get(self,key,max_age=None):
+        import time
+        if key.startswith("fills_archive:"):
+            return self._fills(key.split(":",1)[1])
+        if key.startswith("wallet:"):
+            w=key.split(":",1)[1]
+            row=self.db.execute("SELECT window_start_ms,window_end_ms,metadata FROM whale.wallet_collection WHERE address=%s",(w,)).fetchone()
+            if row is None:return None
+            return dict(row[2],fills=self._fills(w,row[0],row[1]))
+        if key.startswith("collect_checkpoint:"):
+            w=key.split(":",1)[1]
+            row=self.db.execute("SELECT metadata FROM whale.collection_progress WHERE address=%s",(w,)).fetchone()
+            if not row or not row[0]:return None
+            meta=dict(row[0]); ids={tuple(x) for x in meta.pop("fill_ids",[])}
+            meta["fills"]=[f for f in self._fills(w,meta["start"],meta["end"]) if (f["coin"],str(f["tid"])) in ids]
+            return meta
+        item=self.cache.get(key)
+        return item[1] if item and (max_age is None or time.time()-item[0]<=max_age) else None
+    def load_candles(self,start,end):
+        rows=self.db.execute("""SELECT opened_at,open,high,low,close,volume FROM whale.market_candles
+            WHERE source='hyperliquid' AND market='BTC' AND interval_seconds=3600 AND opened_at >= %s AND opened_at < %s ORDER BY opened_at""",(stamp(start),stamp(end)))
+        return {int(t.timestamp()*1000):dict(zip("ohlcv",map(float,vals))) for t,*vals in rows}
+    def save_candles(self,values):
+        with self.db.transaction(),self.db.cursor() as cur:
+            cur.executemany("""INSERT INTO whale.market_candles(source,market,interval_seconds,opened_at,open,high,low,close,volume)
+                VALUES ('hyperliquid','BTC',3600,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(source,market,interval_seconds,opened_at) DO UPDATE SET
+                open=excluded.open,high=excluded.high,low=excluded.low,close=excluded.close,volume=excluded.volume""",
+                [(stamp(t),*(p[k] for k in "ohlcv")) for t,p in values.items()])
+    def save_evaluation(self,wallet,end,days,scope,profile,version,result):
+        self.db.execute("""INSERT INTO whale.evaluation_results(wallet_id,window_end_ms,window_days,scope,profile,model_version,result)
+            SELECT wallet_id,%s,%s,%s,%s,%s,%s FROM whale.wallets WHERE address=%s
+            ON CONFLICT(wallet_id,window_end_ms,window_days,scope,profile,model_version) DO UPDATE SET
+            result=excluded.result,evaluated_at=now()""",(end,days,scope,profile,version,self.json(result),address(wallet)))
