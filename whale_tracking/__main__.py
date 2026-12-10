@@ -1,4 +1,5 @@
 import argparse
+import os
 import csv
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ from .core import Store,address,collect,reconstruct,metrics,fill_diagnostics
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--config",default="config/screening.json")
+    p.add_argument("--backend",choices=["sqlite","postgres"],default=os.environ.get("STORAGE_BACKEND","sqlite"))
     p.add_argument("--db",default="data/cache.sqlite")
     sub=p.add_subparsers(dest="cmd",required=True)
     sub.add_parser("plan")
@@ -31,11 +33,19 @@ def main():
     cfg=json.loads(Path(a.config).read_text(encoding="utf-8"))
     if a.cmd=="plan":
         print(json.dumps({"tool":"trader_screener","arguments":cfg["query"],"execute":False,"credit_cost":"unknown"},indent=2)); return
-    s=Store(a.db,network=cfg.get("network"))
+    if a.backend=="postgres":
+        from .neon_store import NeonStore
+        s=NeonStore(network=cfg.get("network"))
+        if a.cmd=="import-screen": p.error("Use a validated ranking import for PostgreSQL")
+    else:
+        s=Store(a.db,network=cfg.get("network"))
     if a.cmd=="evaluate":
         ec=json.loads(Path(a.evaluation_config).read_text(encoding="utf-8"))
         cc=json.loads(Path(a.classification_config).read_text(encoding="utf-8"))
         result=evaluate(s,ec,a.profile,cc,a.wallet)
+        if a.backend=="postgres":
+            from .persist_results import persist_results
+            persist_results(result)
         dest=Path(a.out); dest.parent.mkdir(parents=True,exist_ok=True)
         dest.write_text(json.dumps(result,indent=2,allow_nan=False),encoding="utf-8")
         export_tables(result,Path(a.tables_dir) if a.tables_dir else dest.parent/(dest.stem+"_tables"))
@@ -64,7 +74,7 @@ def main():
             for line in Path(a.file).read_text(encoding="utf-8-sig").splitlines():
                 if line.strip() and not line.strip().startswith("#"): selected.append(address(line.strip()))
         for w in selected: s.add(w)
-        failures=0; targets=sorted(set(selected)) if selected else s.wallets()
+        failures=0; targets=sorted(set(selected)) if (a.file or a.wallet) else s.wallets()
         for i,w in enumerate(targets,1):
             if a.only_new and s.get("wallet:"+w) is not None: print(w,"CACHED"); continue
             try:
