@@ -13,10 +13,11 @@ def init(store):
     store.db.execute("CREATE TABLE IF NOT EXISTS market_candles (source TEXT NOT NULL, open_time INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(source,open_time))")
 
 def load(store,start=None,end=None):
-    init(store)
     now=int(time.time()*1000)//HOUR*HOUR
     start=0 if start is None else start
     end=now if end is None else min(end,now)
+    if hasattr(store,'load_candles'): return store.load_candles(start,end)
+    init(store)
     return {t:json.loads(p) for t,p in store.db.execute("SELECT open_time,payload FROM market_candles WHERE source=? AND open_time>=? AND open_time<? ORDER BY open_time",(SOURCE,start,end))}
 
 def validate(row):
@@ -59,7 +60,10 @@ def sync(store,days=120,allow_network=False,now=None):
             for row in rows:
                 t,p=validate(row)
                 if a<=t<b and t<end: valid[t]=p
-            with store.db:
-                store.db.executemany("INSERT OR REPLACE INTO market_candles VALUES (?,?,?)",[(SOURCE,t,json.dumps(p)) for t,p in valid.items()])
+            if hasattr(store,"save_candles"):
+                store.save_candles(valid)
+            else:
+                with store.db:
+                    store.db.executemany("INSERT OR REPLACE INTO market_candles VALUES (?,?,?)",[(SOURCE,t,json.dumps(p)) for t,p in valid.items()])
             cached.update(valid)
     return {"source":SOURCE,"start_ms":start,"end_ms":end,"expected":days*24,"available":len(cached),"missing":days*24-len(cached),"network_calls":calls}
