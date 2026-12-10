@@ -35,15 +35,18 @@ class TestHourly(unittest.TestCase):
     def test_cache_incremental(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/"cache.sqlite")
-            end=48*HOUR
-            def mock(a,b):
-                return [dict(t=t,T=t+HOUR-1,s="BTC",i="1h",**bar(100,101,99,100)) for t in range(a,b,HOUR)]
-            with patch("whale_tracking.market_data.request",side_effect=mock) as req:
-                self.assertEqual(sync(s,1,False,now=end)["missing"],24)
-                req.assert_not_called()
-                self.assertEqual(sync(s,1,True,now=end)["missing"],0)
-                self.assertEqual(sync(s,1,True,now=end)["network_calls"],0)
-                self.assertEqual(req.call_count,1)
-                self.assertEqual(sync(s,1,True,now=end+HOUR)["network_calls"],1)
-                self.assertEqual(len(load(s)),25)
-            s.db.close()
+            try:
+                end=48*HOUR
+                def mock(a,b,limiter):
+                    self.assertIs(limiter,s.limiter)
+                    return [dict(t=t,T=t+HOUR-1,s="BTC",i="1h",**bar(100,101,99,100)) for t in range(a,b,HOUR)]
+                with patch("whale_tracking.market_data.request",side_effect=mock) as req:
+                    self.assertEqual(sync(s,1,False,now=end)["missing"],24)
+                    req.assert_not_called()
+                    self.assertEqual(sync(s,1,True,now=end)["missing"],0)
+                    self.assertEqual(sync(s,1,True,now=end)["network_calls"],0)
+                    self.assertEqual(req.call_count,1)
+                    self.assertEqual(sync(s,1,True,now=end+HOUR)["network_calls"],1)
+                    self.assertEqual(len(load(s)),25)
+            finally:
+                s.db.close()
