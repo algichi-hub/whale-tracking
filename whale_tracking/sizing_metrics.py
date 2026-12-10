@@ -34,12 +34,13 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
     samples={}
     for name in ("allTime","month","week","day"):
         for t,v in dict(raw.get("portfolio",[])).get(name,{}).get("accountValueHistory",[]):
-            if positive(v) is not None: samples[int(t)]=float(v)
+            samples[int(t)]=positive(v)
     times=sorted(samples)
     def equity(t):
         i=bisect_right(times,t)-1
         return samples[times[i]] if i>=0 and t-times[i]<=max_equity_age_hours*3600000 else None
     end=int(raw["end"])
+    margin_samples=raw.get("historical_position_margins",[])
     orders=defaultdict(list)
     for f in raw["fills"]:
         if perp(f["coin"]) and int(f["time"])<=end:
@@ -48,7 +49,7 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
     result=[]
     for days in (30,60,90):
         for scope in ("native","hip3","all_perps"):
-            rpp=[]; rop=[]; rmp=[]; pos_total=0; order_total=0; missing_id=0
+            rpp=[]; rop=[]; rmp=[]; pos_total=0; order_total=0; missing_id=0; boundary_orders=0
             start=end-days*DAY
             def includes(c):
                 return scope=="all_perps" or (":" in c)==(scope=="hip3")
@@ -58,7 +59,10 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
             for (coin,oid),fs in orders.items():
                 if not includes(coin): continue
                 t=min(int(f["time"]) for f in fs)
-                if not start<=t<=end: continue
+                if t<start:
+                    if any(int(f["time"])>=start for f in fs): boundary_orders+=1
+                    continue
+                if t>end: continue
                 order_total+=1
                 e=equity(t)
                 if e is not None:
@@ -70,22 +74,30 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
                     if ef is not None:
                         size=abs(float(f["startPosition"])+float(f["sz"])*(1 if f["side"]=="B" else -1))
                         rpp.append(size*float(f["px"])/ef)
-            # Historical margin is not inferable from a fill. Leave RMP unknown.
+            # Only actual timestamped margin observations qualify; never infer leverage.
+            margin_total=0
+            for obs in margin_samples:
+                t=int(obs["time"])
+                if not start<=t<=end or not perp(obs["coin"]) or not includes(obs["coin"]): continue
+                margin_total+=1
+                e=equity(t); margin=obs.get("margin_usd")
+                if e is not None and margin is not None and isfinite(float(margin)) and float(margin)>=0:
+                    rmp.append(float(margin)/e)
             thresholds=sorted(minimum/(allocation*r) for r in rop if r>0)
             valid=len(rop); replicated=sum(capital*allocation*r>=minimum for r in rop)
             def cmr(p):
                 # Conservative target uses all observed identifiable orders.
                 rank=ceil(p*order_total)
-                return thresholds[rank-1] if rank and rank<=len(thresholds) else None
+                return thresholds[rank-1] if rank and rank<=len(thresholds) and not missing_id else None
             result.append(dict(window_days=days,scope=scope,RPP=summary(rpp,pos_total),
-                ROP=summary(rop,order_total),RMP=summary(rmp,pos_total),
+                ROP=summary(rop,order_total),RMP=summary(rmp,margin_total),
                 CMR={"p50":cmr(.5),"p75":cmr(.75),"p90":cmr(.9)},
                 POR=100*replicated/order_total if order_total and valid==order_total and not missing_id else None,
                 por_lower_bound=100*replicated/order_total if order_total and not missing_id else None,
                 por_valid_orders_pct=100*replicated/valid if valid else None,
                 capital_usd=capital,allocation=allocation,min_order_usd=minimum,
                 total_orders=order_total,valid_orders=valid,replicable_orders=replicated,
-                fills_missing_order_id=missing_id,coverage_pct=100*valid/order_total if order_total else None,
+                fills_missing_order_id=missing_id,boundary_orders_excluded=boundary_orders,coverage_pct=100*valid/order_total if order_total else None,
                 coverage_verified=bool(raw.get("coverage_verified")) and raw["start"]<=start,
                 equity_method="latest prior sampled all-account equity, bounded age",
                 position_method="post-fill nominal at execution price; not time weighted"))
