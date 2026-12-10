@@ -9,11 +9,11 @@ DAY = 86400000
 def utc(t):
     return datetime.fromtimestamp(t/1000, timezone.utc).isoformat()
 
-def close_orders(fills):
+def close_orders(fills, include_hip3=False):
     orders = {}
     for f in fills:
         coin=f['coin']
-        if coin.startswith(('@','#')) or '/' in coin or ':' in coin:
+        if coin.startswith(('@','#')) or '/' in coin or (':' in coin and not include_hip3):
             continue
         old=float(f['startPosition']); q=float(f['sz'])*(1 if f['side']=='B' else -1)
         if old*q>=0 or not q: continue
