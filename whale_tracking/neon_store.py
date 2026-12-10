@@ -56,12 +56,32 @@ class NeonStore:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(address,source,market,fill_id) DO NOTHING""",
                 [fill_record(wallet,f) for f in fills])
+    def capture_margins(self,wallet,state,fills):
+        from .margin_history import observations
+        from .core import free_request
+        import time
+        self.add(wallet)
+        states=[("",state)]
+        for dex in sorted({f["coin"].split(":",1)[0] for f in fills if ":" in f["coin"]}):
+            states.append((dex,free_request(self,{"type":"clearinghouseState","user":wallet,"dex":dex},True,ttl=0)))
+        rows=[]
+        for dex,s in states:
+            # Use server observation time, never the rounded fill-window end.
+            t=s.get("time")
+            if t is None: continue
+            for o in observations(s,t,dex):
+                rows.append((address(wallet),stamp(o["time"]),o["coin"],o["margin_usd"]))
+        with self.db.transaction(),self.db.cursor() as cur:
+            cur.executemany("""INSERT INTO whale.position_margin_history(address,observed_at,market,margin_usd)
+                VALUES (%s,%s,%s,%s) ON CONFLICT(address,observed_at,market) DO NOTHING""",rows)
+    def margin_history(self,wallet,start,end):
+        return [dict(time=int(t.timestamp()*1000),coin=c,margin_usd=float(m) if m is not None else None) for t,c,m in self.db.execute("""SELECT observed_at,market,margin_usd FROM whale.position_margin_history WHERE address=%s AND observed_at BETWEEN %s AND %s ORDER BY observed_at,market""",(address(wallet),stamp(start),stamp(end)))]
     def put(self,key,payload):
         import time
         if key.startswith("fills_archive:"):
             with self.db.transaction(): self._write_fills(key.split(":",1)[1],payload)
         elif key.startswith("wallet:"):
-            w=key.split(":",1)[1]; meta={k:v for k,v in payload.items() if k!="fills"}
+            w=key.split(":",1)[1]; meta={k:v for k,v in payload.items() if k not in ("fills","historical_position_margins")}
             with self.db.transaction():
                 self._write_fills(w,payload["fills"])
                 self.db.execute("""INSERT INTO whale.wallet_collection(address,window_start_ms,window_end_ms,metadata)
@@ -91,7 +111,7 @@ class NeonStore:
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT window_start_ms,window_end_ms,metadata FROM whale.wallet_collection WHERE address=%s",(w,)).fetchone()
             if row is None:return None
-            return dict(row[2],fills=self._fills(w,row[0],row[1]))
+            return dict(row[2],fills=self._fills(w,row[0],row[1]),historical_position_margins=self.margin_history(w,row[0],row[1]))
         if key.startswith("collect_checkpoint:"):
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT metadata FROM whale.collection_progress WHERE address=%s",(w,)).fetchone()
