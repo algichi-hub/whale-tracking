@@ -95,6 +95,9 @@ def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_
         requested_start_ms=start,requested_end_ms=end,query_start_ms=query_start,mode=mode,
         sweep_finished=complete,retention_limit_possible=capped or len(fresh)>=10000 or (mode=="incremental" and prior.get("retention_limit_possible",False)))
     result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":retained,"coverage_verified":False,"pagination_uncertain":not complete,"fill_audit":audit}
+    if hasattr(store,"capture_margins"):
+        store.capture_margins(wallet,state,retained)
+        result["historical_position_margins"]=store.margin_history(wallet,start,end)
     store.put("wallet:"+wallet,result); store.add(wallet)
     store.put(checkpoint_key,None)
     return result
