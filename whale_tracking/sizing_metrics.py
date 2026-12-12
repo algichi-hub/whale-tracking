@@ -36,9 +36,19 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
         for t,v in dict(raw.get("portfolio",[])).get(name,{}).get("accountValueHistory",[]):
             samples[int(t)]=positive(v)
     times=sorted(samples)
+    # Only use provider observations when the wallet's scope has been explicitly approved.
+    premium={int(t):positive(v) for t,v in raw.get('hyperdash_equity',[]) if raw.get('hyperdash_equity_approved')}
+    premium_times=sorted(premium)
     def equity(t):
+        j=bisect_right(premium_times,t)-1
         i=bisect_right(times,t)-1
-        return samples[times[i]] if i>=0 and t-times[i]<=max_equity_age_hours*3600000 else None
+        if j>=0 and t-premium_times[j]<=min(2,max_equity_age_hours)*3600000:
+            v=premium[premium_times[j]]
+            # Never divide by zero, negative or near-zero historical observations.
+            if v is not None and v>=1: return v
+            return None
+        v=samples[times[i]] if i>=0 and t-times[i]<=max_equity_age_hours*3600000 else None
+        return v if v is not None and v>=1 else None
     end=int(raw["end"])
     margin_samples=raw.get("historical_position_margins",[])
     orders=defaultdict(list)
@@ -99,6 +109,6 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
                 total_orders=order_total,valid_orders=valid,replicable_orders=replicated,
                 fills_missing_order_id=missing_id,boundary_orders_excluded=boundary_orders,coverage_pct=100*valid/order_total if order_total else None,
                 coverage_verified=bool(raw.get("coverage_verified")) and raw["start"]<=start,
-                equity_method="latest prior sampled all-account equity, bounded age",
+                equity_method=("approved Hyperdash account-value (max 2h) then Hyperliquid all-account (bounded age); min 1 USD" if premium else "latest prior sampled all-account equity, bounded age; min 1 USD"),
                 position_method="post-fill nominal at execution price; not time weighted"))
     return result
