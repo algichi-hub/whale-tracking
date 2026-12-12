@@ -2,7 +2,8 @@
 import json
 import os
 import re
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
+from .hyperdash_client import transport
 
 URL="https://data.hyperdash.com/v1/traders/groups/copytraders?limit=100"
 
@@ -29,12 +30,4 @@ def normalize(payload):
 def fetch(approved=False, on_credits=None):
     if not approved:
         raise PermissionError("Paid ranking request requires explicit approval")
-    key=os.environ.get("HYPERDASH_API_KEY")
-    if not key:
-        raise RuntimeError("HYPERDASH_API_KEY is required")
-    req=Request(URL,headers={"Authorization":"Bearer "+key,"Accept":"application/json"})
-    with urlopen(req,timeout=30) as response:
-        charged=response.headers.get("X-Credits-Charged")
-        if on_credits is not None:
-            on_credits(int(charged) if charged and charged.isdecimal() else None)
-        return normalize(json.load(response))
+    return normalize(transport(URL, opener=urlopen, on_credits=on_credits))
