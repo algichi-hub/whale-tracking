@@ -1,9 +1,17 @@
-param([switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
+param([switch]$LeveragePilot,[switch]$ApproveLeverage,[int]$LeverageCreditsPerPage=0,[int]$LeverageMaxRequests=1,[ValidateSet('updateLeverage','updateIsolatedMargin','portfolio')][string]$LeverageDataset='updateLeverage',[switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
     if (!(Test-Path $python)) { throw 'Virtual environment missing' }
+    if ($LeveragePilot) {
+        $levArgs = @('-m','whale_tracking.hyperdash_leverage_pilot','--max-requests',"$LeverageMaxRequests",'--dataset',$LeverageDataset)
+        if ($ApproveLeverage) { $levArgs += @('--execute','--estimated-credits',"$LeverageCreditsPerPage") }
+        & $python @levArgs
+        if ($LASTEXITCODE) { throw 'Leverage pilot failed' }
+        return
+    }
+    if ($ApproveLeverage) { throw 'ApproveLeverage requires LeveragePilot' }
     if ($PnlPilot) {
         $pnlArgs = @('-m','whale_tracking.hyperdash_pnl_pilot','--max-requests',"$PnlMaxRequests")
         if ($ApprovePnl) { $pnlArgs += @('--execute','--estimated-credits',"$PnlCreditsPerPage") }
