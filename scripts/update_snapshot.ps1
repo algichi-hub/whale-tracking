@@ -1,9 +1,17 @@
-param([switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
+param([switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
     if (!(Test-Path $python)) { throw 'Virtual environment missing' }
+    if ($EquityPilot) {
+        $equityArgs = @('-m','whale_tracking.hyperdash_equity_pilot','--max-requests',"$EquityMaxRequests")
+        if ($ApproveEquity) { $equityArgs += @('--execute','--estimated-credits',"$EquityCreditsPerPage") }
+        & $python @equityArgs
+        if ($LASTEXITCODE) { throw 'Equity pilot failed' }
+        return
+    }
+    if ($ApproveEquity) { throw 'ApproveEquity requires EquityPilot' }
     if ($PlanEnrichment) { & $python -m whale_tracking.hyperdash_plan --max-requests $MaxRequests; if ($LASTEXITCODE) { throw 'Enrichment plan failed' }; return }
     if (!$Run) { & $python -m unittest discover -s tests -v; if ($LASTEXITCODE) { throw 'Tests failed' }; return }
     $arguments = @('-m','whale_tracking.snapshot','--allow-network')
