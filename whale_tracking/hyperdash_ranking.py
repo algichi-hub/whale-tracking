@@ -26,7 +26,7 @@ def normalize(payload):
             raise ValueError("Invalid ranking")
     return result
 
-def fetch(approved=False):
+def fetch(approved=False, on_credits=None):
     if not approved:
         raise PermissionError("Paid ranking request requires explicit approval")
     key=os.environ.get("HYPERDASH_API_KEY")
@@ -34,4 +34,7 @@ def fetch(approved=False):
         raise RuntimeError("HYPERDASH_API_KEY is required")
     req=Request(URL,headers={"Authorization":"Bearer "+key,"Accept":"application/json"})
     with urlopen(req,timeout=30) as response:
+        charged=response.headers.get("X-Credits-Charged")
+        if on_credits is not None:
+            on_credits(int(charged) if charged and charged.isdecimal() else None)
         return normalize(json.load(response))
