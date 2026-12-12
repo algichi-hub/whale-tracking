@@ -30,8 +30,8 @@ class NeonStore:
     def __init__(self, dsn=None, network=None):
         import psycopg
         from psycopg.types.json import Jsonb
-        dsn=dsn or os.environ.get("DATABASE_URL")
-        if not dsn: raise RuntimeError("DATABASE_URL is required")
+        dsn=dsn or os.environ.get("WHALE_DATABASE_URL") or os.environ.get("DATABASE_URL")
+        if not dsn: raise RuntimeError("WHALE_DATABASE_URL is required")
         self.db=psycopg.connect(dsn,sslmode="verify-full",connect_timeout=15,autocommit=True)
         self.json=Jsonb
         self.limiter=RateLimiter(**(network or {}))
