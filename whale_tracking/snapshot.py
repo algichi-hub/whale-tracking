@@ -59,8 +59,8 @@ def main(argv=None):
         db=s.db
         if not db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:
             raise RuntimeError("Another snapshot worker is active")
-        if not db.execute("SELECT EXISTS(SELECT 1 FROM whale.schema_migrations WHERE version='009_santoral_aliases')").fetchone()[0]:
-            raise RuntimeError("Migration 009 required")
+        if not db.execute("SELECT EXISTS(SELECT 1 FROM whale.schema_migrations WHERE version='010_outcome_settlements')").fetchone()[0]:
+            raise RuntimeError("Migration 010 required")
         analytics=NeonStore(os.environ["WHALE_ANALYTICS_DATABASE_URL"])
         try:
             if analytics.db.execute("SELECT current_user").fetchone()[0]!="whale_analytics":
@@ -71,9 +71,16 @@ def main(argv=None):
             raise RuntimeError("Incorrect importer role")
         run=db.execute("INSERT INTO whale.pipeline_runs(mode) VALUES (%s) RETURNING id",("pilot" if a.pilot else "snapshot",)).fetchone()[0]
         ensure_ranking(s,a)
-        targets=[r[0] for r in db.execute("SELECT address FROM whale.active_wallets ORDER BY protected DESC,address")]
+        targets=[r[0] for r in db.execute("""
+            SELECT a.address FROM whale.active_wallets a
+            LEFT JOIN whale.screening_candidates c ON c.address=a.address
+              AND c.run_id=(SELECT max(id) FROM whale.screening_runs
+                            WHERE status='completed' AND criteria->>'group'='copytraders')
+            ORDER BY a.protected DESC NULLS LAST,c.rank ASC NULLS LAST,a.address
+        """)]
         if a.pilot:
-            targets=targets[:10]
+            protected_count=db.execute("SELECT count(*) FROM whale.active_wallets WHERE protected").fetchone()[0]
+            targets=targets[:max(10,protected_count)]
         if len(targets)<(10 if a.pilot else 100):
             raise RuntimeError("Incomplete target universe")
         end=int(time.time()//3600*3600000)
