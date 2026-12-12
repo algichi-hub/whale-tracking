@@ -23,6 +23,8 @@ def evaluate(store,cfg,profile="copytrade",classification_cfg=None,wallets=None)
         raw=store.get("wallet:"+wallet)
         if raw is None:
             rows.append(dict(wallet=wallet,status="NO_DATA")); continue
+        if hasattr(store,"market_catalog"):
+            raw=dict(raw,market_catalog=store.market_catalog(raw["end"]))
         m,verified=metrics(raw)
         m.update(order_features(raw))
         gate=admission(m,rules,verified)
