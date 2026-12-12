@@ -4,7 +4,8 @@ from urllib.error import HTTPError,URLError
 import os,json
 from .hyperdash_client import quote,request_spec,BudgetError
 DAY=86400000
-DEPTHS=(1,7,14,30,60,90)
+PROBE_DEPTHS=(1,7,14,30,60,88,90)
+DEPTHS=tuple(range(1,91))
 HISTORICAL=("equity_history","completed_trades","pnl_calendar")
 def error_details(exc):
     out={"message":str(exc)}
@@ -49,7 +50,7 @@ def intervals(dataset,end,depth=90,segment=90):
 def diagnostics(wallet,end,quoter=quote):
     results=[]
     for ds in HISTORICAL:
-        for depth in DEPTHS:
+        for depth in PROBE_DEPTHS:
             q=list(intervals(ds,end,depth,90))[0]
             # For PnL the extra baseline is included in this single diagnostic request.
             if ds=="pnl_calendar":
