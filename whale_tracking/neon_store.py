@@ -62,14 +62,14 @@ class NeonStore:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(address,source,market,fill_id) DO NOTHING""",
                 [fill_record(wallet,f) for f in fills])
-    def capture_margins(self,wallet,state,fills):
+    def capture_margins(self,wallet,state,fills,allow_network=False):
         from .margin_history import observations
         from .core import free_request
         import time
         self.add(wallet)
         states=[("",state)]
         for dex in sorted({f["coin"].split(":",1)[0] for f in fills if ":" in f["coin"]}):
-            states.append((dex,free_request(self,{"type":"clearinghouseState","user":wallet,"dex":dex},True,ttl=0)))
+            states.append((dex,free_request(self,{"type":"clearinghouseState","user":wallet,"dex":dex},allow_network,ttl=0)))
         rows=[]
         for dex,s in states:
             # Use server observation time, never the rounded fill-window end.
