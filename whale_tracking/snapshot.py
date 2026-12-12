@@ -62,6 +62,7 @@ def main(argv=None):
     p.add_argument("--approve-ranking",action="store_true")
     p.add_argument("--ranking-file",type=Path)
     p.add_argument("--pilot",action="store_true")
+    p.add_argument("--strict-prefilter",action="store_true",help="Require compatible prefilter even for protected Top100 wallets")
     p.add_argument("--estimated-credits",type=int)
     for d in (7,30,60,90):
         p.add_argument(f"--max-orders-{d}d",type=int)
@@ -71,6 +72,9 @@ def main(argv=None):
     except ValueError as exc: p.error(str(exc))
     if not a.allow_network:
         p.error("Explicit --allow-network required for acquisition")
+    if a.strict_prefilter:
+        if a.pilot or not prefilter["enabled"]:p.error("Strict full universe requires enabled prefilter and no pilot")
+        prefilter["protected_wallets_exempt"]=False
     cfg=config("screening")
     recovery=policy(cfg.get("database_resilience"))
     end=int(time.time()//3600*3600000)
@@ -107,6 +111,9 @@ def run_attempt(a,prefilter,cfg,end,recovery):
                             WHERE status='completed' AND criteria->>'group'='copytraders')
             ORDER BY a.protected DESC NULLS LAST,c.rank ASC NULLS LAST,a.address
         """)]
+        if getattr(a,"strict_prefilter",False):
+            targets=[r[0] for r in db.execute("""SELECT address FROM whale.screening_candidates WHERE run_id=(SELECT max(id) FROM whale.screening_runs WHERE status=\'completed\' AND criteria->>\'group\'=\'copytraders\') ORDER BY rank,address""")]
+            if len(targets)!=100 or len(set(targets))!=100:raise RuntimeError("Strict enrichment requires exactly 100 unique ranking wallets")
         if a.pilot:
             protected_count=db.execute("SELECT count(*) FROM whale.active_wallets WHERE protected").fetchone()[0]
             targets=targets[:max(10,protected_count)]
@@ -149,7 +156,7 @@ def run_attempt(a,prefilter,cfg,end,recovery):
             raise RuntimeError("Incomplete evaluation")
         db.execute("SELECT 1").fetchone()
         persist_results(report,resilience=recovery)
-        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":len(accepted),"window_end_ms":end,"prefilter_config":prefilter,"prefilter":decisions,"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
+        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":len(accepted),"window_end_ms":end,"prefilter_config":prefilter,"prefilter":decisions,"strict_prefilter":getattr(a,"strict_prefilter",False),"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
         print("Snapshot evaluation saved",run)
     except BaseException as exc:
         if run is not None and locked:
