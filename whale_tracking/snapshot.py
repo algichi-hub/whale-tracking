@@ -38,7 +38,7 @@ def ensure_ranking(s,a):
                     raise RuntimeError("Unresolved paid request; reconcile before retry")
                 request_id=db.execute("INSERT INTO whale.api_requests(provider,endpoint,request_hash,status,approved_at,credits_estimated) VALUES ('hyperdash','copytraders','copytraders:100','planned',now(),%s) RETURNING id",(a.estimated_credits,)).fetchone()[0]
                 try:
-                    rows=fetch(True, lambda credits: db.execute("UPDATE whale.api_requests SET credits_actual=%s WHERE id=%s",(credits,request_id)))
+                    rows=fetch(True, lambda credits: db.execute("UPDATE whale.api_requests SET credits_actual=%s WHERE id=%s",(credits,request_id)), max_credits=a.estimated_credits)
                     db.execute("UPDATE whale.api_requests SET status='success',response=%s WHERE id=%s",(s.json(rows),request_id))
                 except Exception:
                     db.execute("UPDATE whale.api_requests SET status='error' WHERE id=%s",(request_id,))
