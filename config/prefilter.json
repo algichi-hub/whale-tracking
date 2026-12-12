@@ -16,5 +16,7 @@
       "max_orders": 600
     }
   },
-  "max_pages_per_window": 6
+  "max_pages_per_window": 6,
+  "max_pages_per_wallet": 12,
+  "max_fills_per_wallet": 10000
 }
