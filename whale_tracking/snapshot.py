@@ -43,6 +43,17 @@ def ensure_ranking(s,a):
                     raise
         db.execute("SELECT whale.publish_top100(%s)",(s.json(rows),))
 
+def prefilter_config(args):
+    cfg=config("prefilter")
+    if not cfg["enabled"]: return cfg
+    for d in (7,30,60,90):
+        value=getattr(args,f"max_orders_{d}d",None)
+        if value is not None: cfg["windows"][str(d)]["max_orders"]=value
+    if args.min_orders_90d is not None: cfg["windows"]["90"]["min_orders"]=args.min_orders_90d
+    if any(cfg["windows"][str(d)]["max_orders"]<1 for d in (7,30,60,90)) or not 0<=cfg["windows"]["90"]["min_orders"]<=cfg["windows"]["90"]["max_orders"]:
+        raise ValueError("Invalid order thresholds")
+    return cfg
+
 def main(argv=None):
     p=argparse.ArgumentParser()
     p.add_argument("--allow-network",action="store_true")
@@ -50,7 +61,12 @@ def main(argv=None):
     p.add_argument("--ranking-file",type=Path)
     p.add_argument("--pilot",action="store_true")
     p.add_argument("--estimated-credits",type=int)
+    for d in (7,30,60,90):
+        p.add_argument(f"--max-orders-{d}d",type=int)
+    p.add_argument("--min-orders-90d",type=int)
     a=p.parse_args(argv)
+    try: prefilter=prefilter_config(a)
+    except ValueError as exc: p.error(str(exc))
     if not a.allow_network:
         p.error("Explicit --allow-network required for acquisition")
     cfg=config("screening")
@@ -85,11 +101,10 @@ def main(argv=None):
         if len(targets)<(10 if a.pilot else 100):
             raise RuntimeError("Incomplete target universe")
         end=int(time.time()//3600*3600000)
-        prefilter=config("prefilter")
         protected={r[0] for r in db.execute("SELECT address FROM whale.active_wallets WHERE protected")}
         accepted=[]; decisions={}
         def progress(i):
-            db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False,"prefilter":decisions}),run))
+            db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False,"prefilter_config":prefilter,"prefilter":decisions}),run))
         for i,w in enumerate(targets,1):
             previous=s.get("wallet:"+w)
             prepared=None
