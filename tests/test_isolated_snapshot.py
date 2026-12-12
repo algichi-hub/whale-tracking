@@ -16,19 +16,28 @@ class IsolatedSnapshotTests(unittest.TestCase):
         analytics=os.environ["WHALE_TEST_ANALYTICS_URL"]
         # Explicit allowlist of the isolated endpoint, never the main endpoint.
         expected=os.environ["WHALE_TEST_BRANCH_HOST"]
+        self.assertEqual(expected,"ep-blue-forest-bhv3q9gy.c-10.eu-central-1.aws.neon.tech")
         for dsn in (importer,analytics):
             host=conninfo_to_dict(dsn).get("host")
             self.assertEqual(host,expected)
             self.assertTrue(host and host.startswith("ep-") and "falling-truth" not in host)
-        end=1800000000000//HOUR*HOUR
+        # A fresh non-overlapping synthetic window makes retries independent of
+        # previous failed or successful runs, without deleting any fixtures.
+        s=NeonStore(importer)
+        try:
+            last=s.db.execute("SELECT max(window_end_ms) FROM whale.wallet_collection").fetchone()[0]
+        finally:
+            s.close()
+        end=max(1800000000000,(last or 0)+91*24*HOUR)//HOUR*HOUR
+        first_tid=end//HOUR*10
         def free(store,payload,allow_network=False,ttl=3600):
             typ=payload["type"]
             if typ=="portfolio":
                 return [["allTime",{"accountValueHistory":[[end-2000,"1000"]],"pnlHistory":[]}]]
             if typ=="clearinghouseState":
-                return {"time":end-500,"assetPositions":[{"position":{"coin":"SOXL" if payload.get("dex") else "BTC","marginUsed":"20"}}]}
+                return {"time":end-500,"marginSummary":{"accountValue":"1000","totalNtlPos":"100","totalMarginUsed":"20"},"assetPositions":[{"position":{"coin":"SOXL" if payload.get("dex") else "BTC","marginUsed":"20","szi":"1","unrealizedPnl":"0"}}]}
             if typ=="userFillsByTime":
-                return [dict(coin=c,tid=i,oid=i,time=end-1000,side="B",startPosition="0",sz="1",px="100",closedPnl="0",fee="0",feeToken="USDC") for i,c in enumerate(("BTC","xyz:SOXL"),1)]
+                return [dict(coin=c,tid=first_tid+i,oid=first_tid+i,time=end-1000,side="B",startPosition="0",sz="1",px="100",closedPnl="0",fee="0",feeToken="USDC") for i,c in enumerate(("BTC","xyz:SOXL"),1)]
             raise AssertionError(typ)
         def candles(a,b,limiter):
             return [dict(t=t,T=t+HOUR-1,s="BTC",i="1h",o="100",h="101",l="99",c="100",v="1") for t in range(a,b,HOUR)]
