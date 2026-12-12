@@ -49,13 +49,17 @@ def parse(payload):
         out[k]=item
     return list(out.values())
 def digest(rows):
-    return sha256(json.dumps(sorted((r["market"],r["time"],r["asset_class"],r["sector"],r["category"],r["display_name"]) for r in rows),separators=(",",":")).encode()).hexdigest()
+    return sha256(json.dumps(sorted(rows,key=lambda r:(r["market"],r["time"])),sort_keys=True,separators=(",",":")).encode()).hexdigest()
 def publish(store,rows):
     if not rows: raise ValueError("Empty catalog cannot be published")
     key=digest(rows)
     with store.db.transaction(),store.db.cursor() as cur:
         cur.execute("INSERT INTO whale.market_catalog_runs(source,digest,row_count) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING digest",(SOURCE,key,len(rows)))
         if cur.fetchone() is None: return False
+        for r in rows:
+            cur.execute("SELECT raw FROM whale.market_taxonomy WHERE source=%s AND market=%s AND effective_at=%s",(SOURCE,r["market"],stamp(r["time"])))
+            previous=cur.fetchone()
+            if previous is not None and previous[0]!=r["raw"]: raise ValueError("Conflicting persisted taxonomy revision")
         cur.executemany("""INSERT INTO whale.market_taxonomy(source,market,effective_at,asset_class,sector,category,display_name,raw)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
             [(SOURCE,r["market"],stamp(r["time"]),r["asset_class"],r["sector"],r["category"],r["display_name"],store.json(r["raw"])) for r in rows])
@@ -102,3 +106,12 @@ def classified_stats(orders,catalog,asof):
         for k in ("asset_class","sector","category"): groups[k][row.get(k) or "unmapped"].append(o)
         groups["venue"][venue(m)].append(o)
     return {k:{name:stats(os) for name,os in sorted(v.items())} for k,v in groups.items()}
+
+def load_mappings(store,end):
+    return [dict(asset_id=a,market=m,time=int(t.timestamp()*1000)) for a,m,t in store.db.execute(
+        "SELECT asset_id,market,observed_at FROM whale.market_asset_ids WHERE observed_at<=%s",(stamp(end),))]
+def resolve_actions(store,wallet,start,end):
+    mappings=load_mappings(store,end)
+    return [dict(event_id=i,asset_id=a,market=resolve(a,int(t.timestamp()*1000),mappings,m),accepted=ok)
+        for i,a,m,t,ok in store.db.execute("""SELECT event_id,asset_id,market,observed_at,accepted FROM whale.leverage_actions
+        WHERE address=%s AND observed_at BETWEEN %s AND %s ORDER BY observed_at,event_id""",(wallet,stamp(start),stamp(end)))]
