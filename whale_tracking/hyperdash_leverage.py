@@ -54,25 +54,30 @@ def parse_actions(payload,start,end,kind):
         if eid in out and out[eid]!=item: raise ValueError("Conflicting action identity")
         out[eid]=item
     return sorted(out.values(),key=lambda x:(x["time"],x["id"]))
-def parse_positions(payload):
+def parse_positions(payload, wallet=None):
     rows,meta=envelope(payload)
-    t=timestamp(meta.get("snapshot_time",meta.get("time")))
+    if meta.get("sample") is True:raise ValueError("Sample is not portfolio evidence")
+    if payload.get("has_more") or payload.get("next_cursor") or meta.get("next_cursor"):raise ValueError("Nonterminal portfolio")
+    if wallet is not None and meta.get("address") is not None:
+        from .core import address
+        if address(meta["address"])!=address(wallet):raise ValueError("Wrong portfolio wallet")
+    t=timestamp(meta.get("snapshot_time",meta.get("time",meta.get("as_of"))))
     out={}
     for r in rows:
         if r.get("kind")=="spot": continue
         if r.get("kind")!="perp": raise ValueError("Unknown portfolio row")
         market=r.get("market",r.get("coin"))
         if not isinstance(market,str) or not market or not perp(market): raise ValueError("Invalid market")
-        size=num(r.get("signed_size",r.get("szi")))
+        size=num(r.get("signed_size",r.get("szi",r.get("size"))))
         if size is None: raise ValueError("Missing position size")
         if size==0: continue
         lev=r.get("leverage")
-        mode=r.get("margin_mode")
+        mode=r.get("margin_mode",r.get("leverage_type"))
         if isinstance(lev,dict): mode=lev.get("type",mode);lev=lev.get("value")
         if mode not in (None,"cross","isolated"): raise ValueError("Invalid margin mode")
         leverage=positive_int(lev) if lev is not None else None
         margin=num(r.get("margin_usd",r.get("margin_used")))
-        nominal=num(r.get("notional_usd",r.get("notional")))
+        nominal=num(r.get("notional_usd",r.get("notional",r.get("value"))))
         if any(v is not None and v<0 for v in (margin,nominal)): raise ValueError("Negative margin/notional")
         item=dict(time=t,coin=market,size=size,mode=mode,leverage=leverage,margin_usd=margin,notional=nominal,source=SOURCE)
         if market in out and out[market]!=item: raise ValueError("Conflicting position")
