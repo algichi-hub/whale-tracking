@@ -48,3 +48,16 @@ def pilot_candidates(plan):
     chosen={}
     for x in plan:chosen.setdefault(x["dataset"],x["address"])
     return [x for x in plan if x["address"]==chosen[x["dataset"]]]
+
+def response_rows(payload):
+    rows=payload if isinstance(payload,list) else payload.get("data",payload.get("rows"))
+    if isinstance(rows,dict):rows=rows.get("rows",rows.get("data"))
+    if not isinstance(rows,list):raise ValueError("Unverified row envelope")
+    return rows
+
+def guard_url(url,now_ms):
+    from urllib.parse import urlsplit,parse_qsl
+    p=urlsplit(url)
+    q=dict(parse_qsl(p.query))
+    if "start_time" in q:guard_history("equity_history",{"start_time":int(q["start_time"])},now_ms)
+    if "from" in q:guard_history("pnl_calendar",q,now_ms)
