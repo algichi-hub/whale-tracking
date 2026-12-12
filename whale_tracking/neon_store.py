@@ -191,6 +191,14 @@ class NeonStore:
             return meta
         item=self.cache.get(key)
         return item[1] if item and (max_age is None or time.time()-item[0]<=max_age) else None
+    def market_catalog(self,end):
+        # One read per distinct evaluation cutoff, no provider calls.
+        if not hasattr(self,"_taxonomy_cache"): self._taxonomy_cache={}
+        if end not in self._taxonomy_cache:
+            from .market_catalog import load
+            exists=self.db.execute("SELECT to_regclass('whale.market_taxonomy') IS NOT NULL").fetchone()[0]
+            self._taxonomy_cache[end]=load(self,end) if exists else {}
+        return self._taxonomy_cache[end]
     def load_candles(self,start,end):
         rows=self.db.execute("""SELECT opened_at,open,high,low,close,volume FROM whale.market_candles
             WHERE source='hyperliquid' AND market='BTC' AND interval_seconds=3600 AND opened_at >= %s AND opened_at < %s ORDER BY opened_at""",(stamp(start),stamp(end)))
