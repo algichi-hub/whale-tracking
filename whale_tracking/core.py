@@ -43,7 +43,7 @@ def free_request(store, payload, allow_network=False, ttl=3600):
     store.put(key,result)
     return result
 
-def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_hours=24,end_ms=None):
+def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_hours=24,end_ms=None,prepared=None):
     wallet=address(wallet)
     if not 1<=overlap_hours<=168: raise ValueError("overlap_hours must be 1..168")
     end=int(time.time()//3600*3600000) if end_ms is None else int(end_ms)
@@ -70,6 +70,14 @@ def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_
     complete=True; saturated=pages>0; capped=False; boundary_gap=False
     portfolio=free_request(store,{"type":"portfolio","user":wallet},allow_network)
     state=free_request(store,{"type":"clearinghouseState","user":wallet},allow_network)
+    if prepared is not None:
+        if prepared["status"]!="COMPATIBLE": raise ValueError("Invalid prepared acquisition")
+        fresh={json.dumps(f,sort_keys=True):f for f in prepared["fills"]}
+        archive.update(fresh)
+        store.put(archive_key,list(archive.values()))
+        pages=prepared["pages"]; complete=prepared["sweep_finished"]
+        saturated=False; capped=False; boundary_gap=False; mode="prefilter"; query_start=start
+        cursor=end+1
     while cursor<=end:
         page=free_request(store,{"type":"userFillsByTime","user":wallet,"startTime":cursor,"endTime":end,"aggregateByTime":False},allow_network)
         if not isinstance(page,list): raise ValueError("Unexpected fills response")
