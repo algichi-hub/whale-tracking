@@ -1,7 +1,7 @@
 {
   "enabled": false,
   "default_scope": "favorites",
-  "historical_days": 90,
+  "historical_days": 88,
   "max_requests_per_run": 60,
   "max_pages_per_endpoint": 5,
   "automatic_paid_retries": false,

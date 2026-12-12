@@ -3,23 +3,23 @@ import json
 from hashlib import sha256
 from datetime import datetime,timezone
 DAY=86400000
-def historical_coverage(dataset,q,end):
+def historical_coverage(dataset,q,end,depth=88):
     from .full_quote_diagnostics import HISTORICAL
-    if dataset not in HISTORICAL:return None
+    if dataset not in HISTORICAL and not dataset.startswith("l1_"):return None
     if dataset=="pnl_calendar":
-        target=end//DAY*DAY-91*DAY
+        target=end//DAY*DAY-(depth+1)*DAY
         start=int(datetime.fromisoformat(q["from"]).replace(tzinfo=timezone.utc).timestamp()*1000)
         stop=int(datetime.fromisoformat(q["to"]).replace(tzinfo=timezone.utc).timestamp()*1000)+DAY
         target_end=end//DAY*DAY
     else:
-        target=end-90*DAY;target_end=end
+        target=end-depth*DAY;target_end=end
         start=q["start_time"];stop=q["end_time"]+1
     return dict(target_start_ms=target,target_end_ms=target_end,requested_start_ms=start,requested_end_ms=stop,
         outside_request_ms=[[a,b] for a,b in ((target,start),(stop,target_end)) if a<b],
-        coverage_verified=False,approved=False,quality="REQUEST_SCOPE_ONLY")
+        coverage_verified=False,approved=False,quality="REQUEST_SCOPE_ONLY",target_depth_days=depth)
 def guard_history(dataset,q,now_ms):
     from .full_quote_diagnostics import HISTORICAL
-    if dataset not in HISTORICAL:return
+    if dataset not in HISTORICAL and not dataset.startswith("l1_"):return
     start=int(datetime.fromisoformat(q["from"]).replace(tzinfo=timezone.utc).timestamp()*1000) if dataset=="pnl_calendar" else q["start_time"]
     if start<now_ms-90*DAY+3600000:
         raise ValueError("Pinned range approaches or exceeds rolling history limit; no automatic shift")

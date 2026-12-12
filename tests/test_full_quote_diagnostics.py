@@ -20,8 +20,8 @@ class QuoteDiagnosticsTests(unittest.TestCase):
     def test_probe_matrix(self):
         q=Mock(return_value=10)
         r=diagnostics(W[0],T,q)
-        self.assertEqual(len(r),21)
-        self.assertEqual(q.call_count,21)
+        self.assertEqual(len(r),24)
+        self.assertEqual(q.call_count,24)
         self.assertEqual(sum(x["position"]=="oldest" for x in r),3)
     def test_equity_segments(self):
         r=list(intervals("equity_history",T,90,7))

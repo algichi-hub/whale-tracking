@@ -38,7 +38,7 @@ class FullEnrichmentTests(unittest.TestCase):
         self.assertEqual(len(r),11)
         self.assertEqual({w for _,w,_,_,_ in r},{None,W[0]})
         for route,w,ds,q,multi in r:request_spec(route,w,q)
-        self.assertEqual(next(q for r,w,ds,q,m in r if ds=="equity_history")["start_time"],T-90*DAY)
+        self.assertEqual(next(q for r,w,ds,q,m in r if ds=="equity_history")["start_time"],T-88*DAY)
     def test_plan_no_network(self):
         with patch("whale_tracking.full_enrichment.receipt",return_value=None),patch("whale_tracking.full_enrichment.quote") as q,patch("whale_tracking.full_enrichment.PaidClient") as c:
             r=run(store(),7)

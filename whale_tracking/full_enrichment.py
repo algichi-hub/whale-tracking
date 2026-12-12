@@ -26,8 +26,8 @@ def eligible(details):
     if len(set(wallets))!=len(wallets) or len(wallets)!=details.get("accepted_count"):raise ValueError("Admission count mismatch")
     return wallets
 
-def specs(wallets,end,include_catalog=True):
-    start=end-90*DAY
+def specs(wallets,end,include_catalog=True,depth=88):
+    start=end-depth*DAY
     day=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).date().isoformat()
     result=[]
     if wallets and include_catalog:result.append(("market_catalog",None,"market_catalog",{},False))
@@ -36,11 +36,11 @@ def specs(wallets,end,include_catalog=True):
           ("official_cts",w,"official_cts",{},False),
           ("discipline_risk",w,"risk",{},False),
           ("account_portfolio",w,"account_portfolio",{"all_dexes":"true"},False),
-          ("equity_history",w,"equity_history",{"start_time":start,"end_time":end-1,"limit":2160},True),
+          ("equity_history",w,"equity_history",{"start_time":start,"end_time":end-1,"limit":depth*24},True),
           ("completed_trades",w,"completed_trades",{"start_time":start,"end_time":end-1,"limit":100},True),
           ("discipline_open_orders",w,"open_orders",{"all_dexes":"true"},False),
           ("discipline_order_history",w,"order_history",{},False),
-          ("pnl_calendar",w,"pnl_calendar",{"from":day(end-91*DAY),"to":day(end-DAY)},True),
+          ("pnl_calendar",w,"pnl_calendar",{"from":day(end-(depth+1)*DAY),"to":day(end-DAY)},True),
         ])
         if end>lev.EARLIEST:
             for kind in lev.TYPES:result.append(("l1_actions",w,"l1_"+kind,{"action_type":kind,"start_time":max(start,lev.EARLIEST),"end_time":end-1,"limit":100},True))
@@ -108,6 +108,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     selected=set(DATASETS if selected is None else selected)
     if not selected or not selected.issubset(DATASETS):raise ValueError("Invalid dataset selection")
     if depth not in DEPTHS or segment not in DEPTHS:raise ValueError("Invalid historical depth or segment")
+    if pilot and len(selected)!=1:raise ValueError("Select exactly one dataset for progressive pilot validation")
     if pilot and not execute:raise ValueError("Pilot requires explicit execution approval")
     if diagnose and execute:raise ValueError("Diagnostics cannot acquire premium data")
     if type(max_pages) is not int or not 1<=max_pages<=20:raise ValueError("Invalid page bound")
@@ -123,9 +124,9 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
         return dict(snapshot_id=snapshot_id,eligible_count=len(wallets),diagnostics=diagnostics(wallets[0],end) if wallets else [],monthly_used_before=used,monthly_used_after=consumed(store),approved_kpis=False)
     plan=[];quotes={};quote_errors={}
     requested=[]
-    for route,w,dataset,q,multi in specs(wallets,end,not catalog_exists):
+    for route,w,dataset,q,multi in specs(wallets,end,not catalog_exists,depth):
         if dataset not in selected:continue
-        if dataset in HISTORICAL and (depth!=90 or segment!=90):
+        if dataset in HISTORICAL:
             requested.extend((route,w,dataset,params,multi) for params in intervals(dataset,end,depth,segment))
         else:requested.append((route,w,dataset,q,multi))
     for route,w,dataset,q,multi in requested:
@@ -141,7 +142,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
                 except (BudgetError,ValueError,URLError,TimeoutError) as exc:quote_errors[key]=error_details(exc)
             cost=quotes.get(key)
         else:cost=None
-        plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None,quote_error=quote_errors.get(key),coverage=historical_coverage(dataset,q,end)))
+        plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None,quote_error=quote_errors.get(key),coverage=historical_coverage(dataset,q,end,depth)))
     all_plan=plan
     candidates=pilot_candidates(plan)
     if execute:
@@ -196,7 +197,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
             print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
     return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
         selected_datasets=sorted(selected),depth_days=depth,segment_days=segment,known_first_page_new_max=known_max,unquoted_count=sum(x["ceiling"] is None for x in plan),monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,quote_summary=summarize(all_plan),pilot_quote_summary=summarize(candidates),pilot_mode=pilot,plan=plan,results=output,approved_kpis=False,
-        complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh. Order evidence remains unapproved; history is capped, not full 90 days.")
+        complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh. Order evidence remains unapproved; historical coverage is not certified.")
 
 def main():
     p=argparse.ArgumentParser()
