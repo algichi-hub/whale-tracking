@@ -16,10 +16,13 @@ class CreditTests(unittest.TestCase):
         class Response(io.BytesIO):
             headers={"X-Credits-Charged":"7"}
         callback=Mock()
-        with patch.dict(os.environ,{"HYPERDASH_API_KEY":"synthetic"}),patch("whale_tracking.hyperdash_ranking.urlopen",return_value=Response(json.dumps(ROWS).encode())) as request:
-            self.assertEqual(fetch(True,callback),ROWS)
+        with patch.dict(os.environ,{"HYPERDASH_API_KEY":"synthetic"}),patch("whale_tracking.hyperdash_ranking.quote",return_value=7),patch("whale_tracking.hyperdash_client.build_opener") as opener:
+            request=opener.return_value.open
+            request.return_value=Response(json.dumps(ROWS).encode())
+            self.assertEqual(fetch(True,callback,max_credits=10),ROWS)
             callback.assert_called_once_with(7)
             request.assert_called_once()
+            self.assertEqual(request.call_args.args[0].get_header("X-max-credits"),"7")
     def test_cached_no_approval(self):
         s=Mock();s.db.execute.side_effect=[result(None),result((ROWS,)),result((1,))]
         with patch("whale_tracking.snapshot.fetch") as f:
