@@ -2,6 +2,7 @@
 from datetime import datetime,timezone
 from hashlib import sha256
 from math import isfinite
+import re
 import json
 from .neon_store import stamp
 from .core import address
@@ -18,19 +19,25 @@ def asof_ms(v):
     if v is None:return None
     if type(v) is int and v>0:return v
     if isinstance(v,str):
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}",v):
+            return int(datetime.fromisoformat(v).replace(tzinfo=timezone.utc).timestamp()*1000)
         d=datetime.fromisoformat(v.replace("Z","+00:00"))
         if d.tzinfo is not None:return int(d.timestamp()*1000)
     raise ValueError("Invalid as_of timestamp")
 def parse(payload,wallet):
     wallet=address(wallet)
+    meta={}
     if isinstance(payload,list): rows=payload
     elif isinstance(payload,dict):
         meta=payload.get("meta") or {}
         if not isinstance(meta,dict) or meta.get("truncated") or payload.get("truncated"): raise ValueError("Truncated or invalid score response")
-        if payload.get("next_cursor") or meta.get("next_cursor"): raise Incomplete("Unexpected CTS pagination")
+        if meta.get("sample") is True:raise ValueError("Sample is not official evidence")
+        if payload.get("has_more") or payload.get("next_cursor") or meta.get("next_cursor"): raise Incomplete("Unexpected CTS pagination")
         rows=payload.get("data",payload.get("rows"))
         if isinstance(rows,dict):rows=rows.get("rows")
     else: raise ValueError("Unknown score envelope")
+    mw=meta.get("address",meta.get("wallet"))
+    if mw is not None and address(mw)!=wallet:raise ValueError("Wrong wallet metadata")
     if not isinstance(rows,list) or len(rows)>1:raise ValueError("Expected zero or one score row")
     if not rows:return None
     r=rows[0]
@@ -42,6 +49,14 @@ def parse(payload,wallet):
     score=score_value(r.get("score",r.get("copy_score")))
     components=r.get("components",r.get("factors"))
     inputs=r.get("inputs",{})
+    if components is None and "copy_score" in r:
+        keys=("skill","quality","activity","consistency","replicability","gate","pnl_factor","drawdown_factor","volatility_factor")
+        if not all(k in r for k in ("quality","consistency","replicability")):raise ValueError("Unknown flat score schema")
+        components={k:r[k] for k in keys if k in r}
+        for v in components.values():
+            if isinstance(v,bool) or not isfinite(float(v)):raise ValueError("Invalid factor")
+        inputs={k:v for k,v in r.items() if k not in keys and k not in ("copy_score","as_of","address","wallet")}
+        inputs["as_of_precision"]="day" if isinstance(r.get("as_of"),str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",r["as_of"]) else "timestamp"
     if not isinstance(components,dict) or not components or not isinstance(inputs,dict):raise ValueError("Unknown score component schema")
     t=asof_ms(r.get("as_of"))
     # Canonical row identity preserves revisions and avoids repeated observations of identical data.
