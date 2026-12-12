@@ -84,3 +84,17 @@ class LeverageTests(unittest.TestCase):
         s=MagicMock();save_positions(s,W,parse_positions(payload([position()])))
         sql,_=s.db.cursor.return_value.__enter__.return_value.executemany.call_args.args
         self.assertIn("ON CONFLICT DO NOTHING",sql)
+
+    def test_real_portfolio_contract(self):
+        p={"data":[{"dex":"native","coin":"BTC","kind":"perp","size":"-0.593260","value":"28341.216720","leverage":20,"margin_used":"1417.06083600","leverage_type":"cross"}],"meta":{"as_of":1797106489735,"address":W,"sample":False},"has_more":False,"next_cursor":None}
+        row=parse_positions(p,W)[0]
+        self.assertEqual((row["time"],row["size"],row["mode"],row["leverage"],row["margin_usd"],row["notional"]),(1797106489735,Decimal("-0.593260"),"cross",20,Decimal("1417.06083600"),Decimal("28341.216720")))
+    def test_portfolio_wrong_wallet(self):
+        p=payload([position()])
+        p["meta"]["address"]="0x"+"2"*40
+        with self.assertRaises(ValueError):parse_positions(p,W)
+    def test_portfolio_sample_and_continuation(self):
+        for extra in ({"has_more":True},{"next_cursor":"x"}):
+            with self.assertRaises(ValueError):parse_positions(dict(payload([position()]),**extra),W)
+        p=payload([position()]);p["meta"]["sample"]=True
+        with self.assertRaises(ValueError):parse_positions(p,W)
