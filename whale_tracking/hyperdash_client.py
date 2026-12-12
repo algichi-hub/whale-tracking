@@ -146,7 +146,8 @@ class PaidClient:
                 raise BudgetError("Paid API disabled")
             unresolved=db.execute("""SELECT EXISTS(SELECT 1 FROM whale.api_requests
                 WHERE provider='hyperdash' AND (status='planned' OR
-                (status='error' AND request_hash=%s) OR
+                (status='error' AND (request_hash=%s OR credits_actual IS NULL)) OR
+                (status='success' AND credits_actual>credits_estimated) OR
                 (status='success' AND credits_actual IS NULL AND endpoint<>'copytraders'
                  AND requested_at>=date_trunc('month',now()))))""",(digest,)).fetchone()[0]
             if unresolved: raise BudgetError("Unreconciled paid request")
