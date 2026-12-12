@@ -3,6 +3,7 @@ from .core import reconstruct,native_fill
 from .advanced import close_orders,stats
 from .sizing_metrics import perp
 from statistics import median
+from .market_catalog import classified_stats
 DAY=86400000
 
 def scoped_metrics(raw):
@@ -27,5 +28,7 @@ def scoped_metrics(raw):
                 adverse_ratio=sum(a["adverse"] for a in adds)/len(adds) if adds else None,
                 unknown_openings=unknown,non_usdc_fills=len(fs)-len(usable),
                 coverage_verified=bool(raw.get("coverage_verified")) and raw["start"]<=raw["end"]-days*DAY,
+                classified_statistics=classified_stats(orders,raw.get("market_catalog",{}),raw["end"]) if len(usable)==len(fs) else None,
+                taxonomy_asof_ms=raw["end"],
                 predictive_scope="BTC only; existing models unchanged"))
     return out
