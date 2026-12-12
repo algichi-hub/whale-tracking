@@ -52,3 +52,15 @@ class PrefilterTests(unittest.TestCase):
         with patch("whale_tracking.core.free_request",side_effect=AssertionError("network")):
             r=screen(Store(rows),W,END,CFG,previous)
         self.assertEqual((r["status"],r["pages"]),("COMPATIBLE",0))
+
+    def test_fill_budget_is_not_order_exclusion(self):
+        rows=[fill(i,END-1,oid=1) for i in range(10)]
+        with patch("whale_tracking.core.free_request",side_effect=AssertionError("network")):
+            r=screen(Store(rows),W,END,dict(CFG,max_fills_per_wallet=10))
+        self.assertEqual((r["status"],r["reason"],r["pages"]),("INDETERMINATE","fill_budget",0))
+
+    def test_page_rejects_before_older_history(self):
+        rows=[fill(i,END-1) for i in range(51)]
+        with patch("whale_tracking.core.free_request",return_value=rows) as req:
+            r=screen(Store(),W,END,CFG)
+        self.assertEqual((r["status"],r["reason"],req.call_count),("EXCLUDED","max_orders_7",1))
