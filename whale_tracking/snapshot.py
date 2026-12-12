@@ -14,14 +14,42 @@ from .persist_results import persist_results
 def config(name):
     return json.loads(Path("config",name+".json").read_text(encoding="utf-8"))
 
-def main():
+def ensure_ranking(s,a):
+    db=s.db
+    recent=db.execute("SELECT id FROM whale.screening_runs WHERE status='completed' AND criteria->>'group'='copytraders' AND created_at>=now()-interval '30 days' ORDER BY id DESC LIMIT 1").fetchone()
+    if not recent:
+        if a.ranking_file:
+            rows=normalize(json.loads(a.ranking_file.read_text(encoding="utf-8-sig")))
+        else:
+            cached=db.execute("SELECT response FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='success' AND requested_at>=now()-interval '30 days' AND response IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            if cached:
+                rows=normalize(cached[0])
+            else:
+                if not a.approve_ranking or not a.estimated_credits or a.estimated_credits<1:
+                    raise RuntimeError("Ranking missing: supply file or explicit approval and estimated credits")
+                policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
+                used=db.execute("SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')").fetchone()[0]
+                if not policy or not policy[0] or used+a.estimated_credits>policy[1]:
+                    raise RuntimeError("Paid request blocked by database policy")
+                if db.execute("SELECT EXISTS(SELECT 1 FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='planned' AND approved_at IS NOT NULL)").fetchone()[0]:
+                    raise RuntimeError("Unresolved paid request; reconcile before retry")
+                request_id=db.execute("INSERT INTO whale.api_requests(provider,endpoint,request_hash,status,approved_at,credits_estimated) VALUES ('hyperdash','copytraders','copytraders:100','planned',now(),%s) RETURNING id",(a.estimated_credits,)).fetchone()[0]
+                try:
+                    rows=fetch(True, lambda credits: db.execute("UPDATE whale.api_requests SET credits_actual=%s WHERE id=%s",(credits,request_id)))
+                    db.execute("UPDATE whale.api_requests SET status='success',response=%s WHERE id=%s",(s.json(rows),request_id))
+                except Exception:
+                    db.execute("UPDATE whale.api_requests SET status='error' WHERE id=%s",(request_id,))
+                    raise
+        db.execute("SELECT whale.publish_top100(%s)",(s.json(rows),))
+
+def main(argv=None):
     p=argparse.ArgumentParser()
     p.add_argument("--allow-network",action="store_true")
     p.add_argument("--approve-ranking",action="store_true")
     p.add_argument("--ranking-file",type=Path)
     p.add_argument("--pilot",action="store_true")
     p.add_argument("--estimated-credits",type=int)
-    a=p.parse_args()
+    a=p.parse_args(argv)
     if not a.allow_network:
         p.error("Explicit --allow-network required for acquisition")
     cfg=config("screening")
@@ -42,31 +70,7 @@ def main():
         if db.execute("SELECT current_user").fetchone()[0]!="whale_importer":
             raise RuntimeError("Incorrect importer role")
         run=db.execute("INSERT INTO whale.pipeline_runs(mode) VALUES (%s) RETURNING id",("pilot" if a.pilot else "snapshot",)).fetchone()[0]
-        recent=db.execute("SELECT id FROM whale.screening_runs WHERE status='completed' AND criteria->>'group'='copytraders' AND created_at>=now()-interval '30 days' ORDER BY id DESC LIMIT 1").fetchone()
-        if not recent:
-            if a.ranking_file:
-                rows=normalize(json.loads(a.ranking_file.read_text(encoding="utf-8-sig")))
-            else:
-                cached=db.execute("SELECT response FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='success' AND requested_at>=now()-interval '30 days' AND response IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
-                if cached:
-                    rows=normalize(cached[0])
-                else:
-                    if not a.approve_ranking or not a.estimated_credits or a.estimated_credits<1:
-                        raise RuntimeError("Ranking missing: supply file or explicit approval and estimated credits")
-                    policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
-                    used=db.execute("SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')").fetchone()[0]
-                    if not policy or not policy[0] or used+a.estimated_credits>policy[1]:
-                        raise RuntimeError("Paid request blocked by database policy")
-                    if db.execute("SELECT EXISTS(SELECT 1 FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='planned' AND approved_at IS NOT NULL)").fetchone()[0]:
-                        raise RuntimeError("Unresolved paid request; reconcile before retry")
-                    request_id=db.execute("INSERT INTO whale.api_requests(provider,endpoint,request_hash,status,approved_at,credits_estimated) VALUES ('hyperdash','copytraders','copytraders:100','planned',now(),%s) RETURNING id",(a.estimated_credits,)).fetchone()[0]
-                    try:
-                        rows=fetch(True, lambda credits: db.execute("UPDATE whale.api_requests SET credits_actual=%s WHERE id=%s",(credits,request_id)))
-                        db.execute("UPDATE whale.api_requests SET status='success',response=%s WHERE id=%s",(s.json(rows),request_id))
-                    except Exception:
-                        db.execute("UPDATE whale.api_requests SET status='error' WHERE id=%s",(request_id,))
-                        raise
-            db.execute("SELECT whale.publish_top100(%s)",(s.json(rows),))
+        ensure_ranking(s,a)
         targets=[r[0] for r in db.execute("SELECT address FROM whale.active_wallets ORDER BY protected DESC,address")]
         if a.pilot:
             targets=targets[:10]
@@ -77,9 +81,12 @@ def main():
             previous=s.get("wallet:"+w)
             if not previous or previous["end"]<end or not previous.get("fill_audit",{}).get("sweep_finished"):
                 collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24),end_ms=end)
+            current=s.get("wallet:"+w)
+            if not current or current["end"]!=end:
+                raise RuntimeError("Missing or inconsistent collection window")
             db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False}),run))
             print(f"{i}/{len(targets)} {w}",flush=True)
-        market=sync(s,120,True)
+        market=sync(s,120,True,now=end)
         if market["missing"]:
             raise RuntimeError("Incomplete BTC candle data")
         report=evaluate(s,config("evaluation"),"copytrade",config("classification"),targets)
