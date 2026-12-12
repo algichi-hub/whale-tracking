@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import MagicMock,patch
-from whale_tracking.consolidation import shadow,favorites_plan
+from whale_tracking.consolidation import shadow,favorites_plan,local_scores
 from whale_tracking.durable_pages import replay,continuation
 from whale_tracking.hyperdash_client import Incomplete,BudgetError,request_spec
 from whale_tracking.hyperdash_equity import MARIA,DAY
@@ -45,3 +45,12 @@ class ConsolidationTests(unittest.TestCase):
     def test_risk_timestamp(self):
         e=parse({"data":[],"meta":{"input_at":1797105989551,"address":MARIA}},MARIA,"risk")
         self.assertEqual(e["time"],1797105989551)
+
+    def test_local_scores_uses_analytics_view(self):
+        a=MagicMock()
+        a.execute.return_value.fetchall.return_value=[(MARIA,{"score":None,"provisional_points":71})]
+        self.assertEqual(local_scores(a,T)[MARIA]["provisional_points"],71)
+        sql,args=a.execute.call_args.args
+        self.assertIn("whale.dashboard_kpis",sql)
+        self.assertNotIn("whale.evaluation_results",sql)
+        self.assertEqual(args,(T,))
