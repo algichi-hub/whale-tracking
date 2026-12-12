@@ -29,5 +29,16 @@
     "retries": 5,
     "base_delay": 15
   },
-  "overlap_hours": 24
+  "overlap_hours": 24,
+  "database_resilience": {
+    "enabled": true,
+    "max_retries": 5,
+    "initial_retry_seconds": 2,
+    "max_retry_seconds": 30,
+    "connect_timeout_seconds": 15,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3
+  }
 }
