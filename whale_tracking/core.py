@@ -43,10 +43,10 @@ def free_request(store, payload, allow_network=False, ttl=3600):
     store.put(key,result)
     return result
 
-def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_hours=24):
+def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_hours=24,end_ms=None):
     wallet=address(wallet)
     if not 1<=overlap_hours<=168: raise ValueError("overlap_hours must be 1..168")
-    end=int(time.time()//3600*3600000)
+    end=int(time.time()//3600*3600000) if end_ms is None else int(end_ms)
     start=end-days*86400000
     previous=store.get("wallet:"+wallet)
     old_fills=previous.get("fills",[]) if previous else []
@@ -96,7 +96,7 @@ def collect(store,wallet,days=90,allow_network=False,full_refresh=False,overlap_
         sweep_finished=complete,retention_limit_possible=capped or len(fresh)>=10000 or (mode=="incremental" and prior.get("retention_limit_possible",False)))
     result={"start":start,"end":end,"portfolio":portfolio,"state":state,"fills":retained,"coverage_verified":False,"pagination_uncertain":not complete,"fill_audit":audit}
     if hasattr(store,"capture_margins"):
-        store.capture_margins(wallet,state,retained)
+        store.capture_margins(wallet,state,retained,allow_network=allow_network)
         result["historical_position_margins"]=store.margin_history(wallet,start,end)
     store.put("wallet:"+wallet,result); store.add(wallet)
     store.put(checkpoint_key,None)
