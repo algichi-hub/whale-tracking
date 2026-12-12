@@ -47,7 +47,12 @@ def normalize(store,route,w,dataset,q,payload):
     if route in ("discipline_risk","discipline_open_orders","discipline_order_history"):
         evidence=disc.parse(payload,w,dataset)
         # Do not certify absence of protection from an unverified order schema.
-        if dataset!="risk":evidence["complete"]=False
+        if dataset!="risk":
+            for row in evidence["rows"]:
+                if not isinstance(row.get("coin",row.get("market")),str) or row.get("oid",row.get("order_id")) is None:
+                    raise ValueError("Unverified order row identity")
+                if dataset=="order_history" and not isinstance(row.get("status"),str):raise ValueError("Unverified order status")
+            evidence["complete"]=False
         return disc.save(store,evidence)
     if route=="account_portfolio":
         from .neon_store import stamp
@@ -144,7 +149,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
                     if not prior:raise BudgetError("Receipt missing")
                     if continuation(prior[2]):raise Incomplete("Single-page contract continued")
                     normalize(store,route,w,dataset,q,prior[2]);n=1
-                output.append(dict(x,status="PARSED",pages=n,coverage_verified=False))
+                output.append(dict(x,status="EVIDENCE_ONLY" if dataset in ("open_orders","order_history") else "PARSED",pages=n,coverage_verified=False))
             except (ValueError,TypeError,KeyError,AttributeError,Incomplete) as exc:
                 failed_datasets.add(dataset)
                 output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
