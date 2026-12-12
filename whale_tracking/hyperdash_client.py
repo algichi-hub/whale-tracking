@@ -17,7 +17,7 @@ ROUTES = {
     "equity_history": "/v1/accounts/{address}/account-value",
     "completed_trades": "/v1/accounts/{address}/trades",
     "account_portfolio": "/v1/accounts/{address}/portfolio",
-    "l1_actions": "/v1/accounts/{address}/l1-actions",
+    "l1_actions": "/v1/accounts/{address}/actions",
 }
 class BudgetError(RuntimeError): pass
 class Incomplete(RuntimeError): pass
@@ -52,6 +52,9 @@ def quote_url(url):
         raise BudgetError("Ambiguous quote parameters")
     return BASE+"/v1/quote?"+urlencode([("route","GET "+matches[0]),*params])
 
+def accepted_price_version(route, version):
+    return type(version) is int and (version==1 or (version==2 and route in ("GET /v1/accounts/{address}/portfolio","GET /v1/accounts/{address}/open-orders")))
+
 def quote(url, *, opener=None):
     """Quote catalog route and forward actual query parameters; fail closed."""
     target=quote_url(url)
@@ -61,7 +64,7 @@ def quote(url, *, opener=None):
     data=payload.get("data",payload)
     if not isinstance(data,dict) or data.get("route")!=expected["route"]:
         raise BudgetError("Quote route mismatch")
-    if type(data.get("price_version")) is not int or data["price_version"]!=1:
+    if not accepted_price_version(expected["route"],data.get("price_version")):
         raise BudgetError("Unverified price version")
     maximum=data.get("max_credits")
     if isinstance(maximum,str) and re.fullmatch(r"[0-9]+",maximum):
