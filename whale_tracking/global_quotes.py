@@ -13,12 +13,12 @@ SPECS=[
  ("official_cts","/v1/accounts/{address}/copy-score",{},10),
  ("completed_trades","/v1/accounts/{address}/trades",{"limit":12},9),
  ("pnl90d","/v1/accounts/{address}/pnl90d",{},8),
- ("pnl_calendar","/v1/accounts/{address}/pnl-calendar",{},8),
+ ("pnl_calendar","/v1/accounts/{address}/pnl-calendar",{"limit":8},8),
  ("open_orders","/v1/accounts/{address}/open-orders",{"all_dexes":"true"},7),
  ("risk","/v1/accounts/{address}/risk",{},7),
- ("order_history","/v1/accounts/{address}/order-history",{"limit":20},5),
- ("l1_updateLeverage","/v1/accounts/{address}/l1-actions",{"limit":10,"action_type":"updateLeverage"},5),
- ("l1_updateIsolatedMargin","/v1/accounts/{address}/l1-actions",{"limit":10,"action_type":"updateIsolatedMargin"},4),
+ ("order_history","/v1/accounts/{address}/orders",{},5),
+ ("l1_updateLeverage","/v1/accounts/{address}/actions",{"limit":10,"action_type":"updateLeverage"},5),
+ ("l1_updateIsolatedMargin","/v1/accounts/{address}/actions",{"limit":10,"action_type":"updateIsolatedMargin"},4),
  ("account_portfolio","/v1/accounts/{address}/portfolio",{"all_dexes":"true"},6),
  ("market_catalog","/v1/markets/catalog",{},3),
  ("equity_history","/v1/accounts/{address}/account-value",{"limit":24},2),
@@ -50,9 +50,9 @@ def probe(spec,fetch=transport):
         if "limit" in params and q.get("limit")!=params["limit"]:raise BudgetError("Quote limit mismatch")
         return dict(spec,status="QUOTED",max_credits=cost,quote=q)
     except HTTPError as e:
-        return dict(spec,status="HTTP_ERROR",http_status=e.code,max_credits=None)
+        return dict(spec,status="HTTP_ERROR",http_status=e.code,error_body=e.read(4096).decode("utf-8",errors="replace"),max_credits=None)
     except (URLError,ValueError,BudgetError,TimeoutError) as e:
-        return dict(spec,status="UNVERIFIED",error=str(e),max_credits=None)
+        return dict(spec,status="UNVERIFIED",error=str(e),quote_response=raw if "raw" in locals() else None,max_credits=None)
 def optimize(quotes,budget):
     if type(budget) is not int or budget<0:raise ValueError("Invalid budget")
     # Maximize explicitly assigned validation value, break ties by lower cost.
