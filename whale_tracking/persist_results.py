@@ -4,12 +4,12 @@ import json
 import hashlib
 from .neon_store import NeonStore
 
-def persist_results(report):
+def persist_results(report,resilience=None):
     dsn=os.environ.get("WHALE_ANALYTICS_DATABASE_URL") or os.environ.get("DATABASE_ANALYTICS_URL")
     if not dsn: raise RuntimeError("WHALE_ANALYTICS_DATABASE_URL is required")
     # Configuration changes cannot silently replace a different model's result.
     version="v2-"+hashlib.sha256(json.dumps([report["configuration"],report["classification_configuration"]],sort_keys=True).encode()).hexdigest()[:20]
-    store=NeonStore(dsn)
+    store=NeonStore(dsn,resilience=resilience)
     try:
         with store.db.transaction():
             for row in report["wallets"]:
