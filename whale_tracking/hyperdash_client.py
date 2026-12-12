@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 
 BASE = "https://data.hyperdash.com"
@@ -36,13 +36,34 @@ def request_spec(endpoint, address=None, params=None):
     url = BASE+path+("?" + query if query else "")
     return url, hashlib.sha256(url.encode()).hexdigest()
 
-def transport(url, *, opener=None, on_credits=None):
+def quote_url(url):
+    # Quote the exact path and query, including cursor and limits.
+    if not url.startswith(BASE+"/v1/") or urlsplit(url).fragment:
+        raise ValueError("Untrusted API URL")
+    target=url[len(BASE):]
+    return BASE+"/v1/quote?"+urlencode({"method":"GET","path":target})
+
+def quote(url, *, opener=None):
+    """Fail closed if the provider does not return a usable maximum."""
+    payload=transport(quote_url(url),opener=opener,max_credits=0)
+    if not isinstance(payload,dict): raise BudgetError("Invalid quote response")
+    data=payload.get("data",payload)
+    if not isinstance(data,dict): raise BudgetError("Invalid quote response")
+    maximum=data.get("max_credits")
+    if type(maximum) is not int or maximum<0:
+        raise BudgetError("Quote lacks valid max_credits; verify provider contract")
+    return maximum
+
+def transport(url, *, opener=None, on_credits=None, max_credits=None):
     if not url.startswith(BASE+"/v1/"):
         raise ValueError("Untrusted API URL")
     key = os.environ.get("HYPERDASH_API_KEY")
     if not key:
         raise RuntimeError("HYPERDASH_API_KEY is required")
-    req = Request(url, headers={"Authorization":"Bearer "+key,"Accept":"application/json"})
+    if type(max_credits) is not int or max_credits<0:
+        raise BudgetError("Explicit server-side credit ceiling required")
+    req = Request(url, headers={"Authorization":"Bearer "+key,"Accept":"application/json",
+                                "X-Max-Credits":str(max_credits)})
     with (opener or build_opener(NoRedirect()).open)(req,timeout=30) as resp:
         value = resp.headers.get("X-Credits-Charged")
         credits = int(value) if value and value.isdecimal() else None
@@ -71,7 +92,7 @@ class PaidClient:
     Each page is its own durable reservation and cache entry.
     A crashed or ambiguous request requires manual reconciliation.
     """
-    def __init__(self,store,*,approved=False,max_requests=60,max_pages=5,fetch=transport,stop_on_unknown_cost=True):
+    def __init__(self,store,*,approved=False,max_requests=60,max_pages=5,fetch=transport,stop_on_unknown_cost=True,quoter=quote):
         if max_requests<1 or max_pages<1: raise ValueError("Invalid limits")
         self.store=store
         self.db=store.db
@@ -79,6 +100,7 @@ class PaidClient:
         self.max_requests=max_requests
         self.max_pages=max_pages
         self.fetch=fetch
+        self.quoter=quoter
         self.stop_on_unknown_cost=stop_on_unknown_cost
         self.requests=0
         self.halted=False
@@ -111,18 +133,21 @@ class PaidClient:
             used=db.execute("""SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0)
                 FROM whale.api_requests WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now())
                 AND status IN ('planned','success','error')""").fetchone()[0]
-            if used+estimate>policy[1]: raise BudgetError("Monthly credit cap")
+            if used>=policy[1]: raise BudgetError("Monthly credit cap")
+            maximum=self.quoter(url)
+            if type(maximum) is not int or maximum<0: raise BudgetError("Invalid quote")
+            if maximum>estimate or used+maximum>policy[1]: raise BudgetError("Quote exceeds authorized credit cap")
             rid=db.execute("""INSERT INTO whale.api_requests
                 (provider,endpoint,request_hash,params,status,approved_at,credits_estimated)
                 VALUES ('hyperdash',%s,%s,%s,'planned',now(),%s) RETURNING id""",
-                (endpoint,digest,self.store.json({"address":address,"query":params or {}}),estimate)).fetchone()[0]
+                (endpoint,digest,self.store.json({"address":address,"query":params or {},"quoted_max_credits":maximum,"authorized_ceiling":estimate}),maximum)).fetchone()[0]
         self.requests+=1
         charged=None
         def record(value):
             nonlocal charged
             charged=value
         try:
-            payload=self.fetch(url,on_credits=record)
+            payload=self.fetch(url,on_credits=record,max_credits=maximum)
             db.execute("""UPDATE whale.api_requests SET status='success',response=%s,credits_actual=%s,
                 expires_at=now()+%s*interval '1 second' WHERE id=%s""",
                 (self.store.json(payload),charged,ttl_seconds,rid))
@@ -132,7 +157,7 @@ class PaidClient:
             try: db.execute("UPDATE whale.api_requests SET status='error',credits_actual=%s WHERE id=%s",(charged,rid))
             except Exception: pass
             raise
-        if (charged is None and self.stop_on_unknown_cost) or (charged is not None and charged>estimate):
+        if (charged is None and self.stop_on_unknown_cost) or (charged is not None and charged>maximum):
             self.halted=True
         return payload
 
