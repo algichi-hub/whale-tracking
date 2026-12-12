@@ -35,7 +35,7 @@ SQL="""WITH latest AS (
  'wallets',coalesce((SELECT jsonb_agg(to_jsonb(u) ORDER BY address) FROM universe u),'[]'::jsonb),
  'evidence',coalesce((SELECT jsonb_agg(jsonb_build_object('address',e.address,'endpoint',e.endpoint,'n',e.n,'first_ms',(extract(epoch FROM e.first)*1000)::bigint,'last_ms',(extract(epoch FROM e.last)*1000)::bigint)) FROM evidence e JOIN universe u USING(address)),'[]'::jsonb),
  'checkpoints',coalesce((SELECT jsonb_agg(jsonb_build_object('address',c.address,'dataset',c.dataset,'details',c.details)) FROM whale.sync_checkpoints c JOIN universe u USING(address) WHERE source='hyperdash'),'[]'::jsonb),
- 'ledger',coalesce((SELECT jsonb_agg(jsonb_build_object('endpoint',endpoint,'status',status,'hash',request_hash,'params',params,'actual',credits_actual,'estimate',credits_estimated,'current_month',requested_at>=date_trunc('month',now()),'cached',status='success' AND response IS NOT NULL AND expires_at>now())) FROM whale.api_requests WHERE provider='hyperdash'),'[]'::jsonb),
+ 'ledger',coalesce((SELECT jsonb_agg(jsonb_build_object('endpoint',endpoint,'status',status,'hash',request_hash,'params',params,'actual',credits_actual,'estimate',credits_estimated,'current_month',requested_at>=date_trunc('month',now()),'cached',status='success' AND response IS NOT NULL AND expires_at>now(),'durable',status='success' AND response IS NOT NULL AND credits_actual IS NOT NULL AND credits_estimated IS NOT NULL AND credits_actual<=credits_estimated)) FROM whale.api_requests WHERE provider='hyperdash'),'[]'::jsonb),
  'catalog_runs',(SELECT count(*) FROM whale.market_catalog_runs WHERE source='hyperdash'),
  'policy',(SELECT jsonb_build_object('enabled',paid_enabled,'cap',monthly_credit_cap) FROM whale.api_policy WHERE provider='hyperdash')
 )"""
@@ -61,7 +61,7 @@ def build(inventory,cfg,max_requests=60):
     ledger=inventory.get("ledger",[])
     policy=inventory.get("policy") or {}
     used=sum((r.get("actual") if r.get("actual") is not None else r.get("estimate")) or 0 for r in ledger if r.get("current_month") and r["status"] in ("planned","success","error"))
-    unresolved=any(r["status"]=="planned" or (r["status"]=="success" and r.get("current_month") and r.get("actual") is None and r["endpoint"]!="copytraders") for r in ledger)
+    unresolved=any(r["status"]=="planned" or (r["status"]=="error" and r.get("actual") is None) or (r["status"]=="success" and r.get("current_month") and r.get("actual") is None and r["endpoint"]!="copytraders") for r in ledger)
     items=[]
     for a,w in sorted(wallets.items(),key=lambda x:(PRIORITY[x[1]["tier"]],x[0])):
         endpoints=DEEP if w["tier"]=="deep" else BASIC if w["tier"]=="basic" else ()
@@ -95,7 +95,7 @@ def build(inventory,cfg,max_requests=60):
         if params is not None and route in ROUTES:
             _,h=request_spec(route,r["address"],params)
             r["request_hash"]=h
-            r["cache_available"]=any(x["endpoint"]==route and x["hash"]==h and x.get("cached") for x in ledger)
+            r["cache_available"]=any(x["endpoint"]==route and x["hash"]==h and (x.get("durable") or x.get("cached")) for x in ledger)
             r["unresolved_exact_request"]=any(x["endpoint"]==route and x["hash"]==h and x["status"]=="error" for x in ledger)
         else:
             r["cache_available"]=False;r["unresolved_exact_request"]=False
