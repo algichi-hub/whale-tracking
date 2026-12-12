@@ -13,6 +13,7 @@ ROUTES = {
     "pnl_calendar": "/v1/accounts/{address}/pnl-calendar",
     "equity_history": "/v1/accounts/{address}/account-value",
     "completed_trades": "/v1/accounts/{address}/trades",
+    "account_portfolio": "/v1/accounts/{address}/portfolio",
     "l1_actions": "/v1/accounts/{address}/l1-actions",
 }
 class BudgetError(RuntimeError): pass
