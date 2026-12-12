@@ -5,6 +5,13 @@ from decimal import Decimal
 from .core import address
 from .network import RateLimiter
 
+def connect_verified(dsn, **kwargs):
+    import certifi
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+    ca=conninfo_to_dict(dsn).get("sslrootcert") or os.environ.get("PGSSLROOTCERT") or certifi.where()
+    return psycopg.connect(dsn,sslmode="verify-full",sslrootcert=ca,connect_timeout=15,**kwargs)
+
 def stamp(ms):
     return datetime.fromtimestamp(int(ms)/1000, timezone.utc)
 
@@ -28,11 +35,10 @@ def fill_dict(row):
 
 class NeonStore:
     def __init__(self, dsn=None, network=None):
-        import psycopg
         from psycopg.types.json import Jsonb
         dsn=dsn or os.environ.get("WHALE_DATABASE_URL") or os.environ.get("DATABASE_URL")
         if not dsn: raise RuntimeError("WHALE_DATABASE_URL is required")
-        self.db=psycopg.connect(dsn,sslmode="verify-full",connect_timeout=15,autocommit=True)
+        self.db=connect_verified(dsn,autocommit=True)
         self.json=Jsonb
         self.limiter=RateLimiter(**(network or {}))
         self.cache={}
