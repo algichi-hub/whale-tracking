@@ -11,7 +11,7 @@ from . import hyperdash_equity as eq,hyperdash_trades as tr,hyperdash_pnl as pnl
 from .core import address
 
 DAY=86400000
-BLOCKED={"pnl90d":"route not verified","open_orders":"response contract not verified","order_history":"response contract not verified"}
+BLOCKED={"pnl90d":"route not verified"}
 def eligible(details):
     if not details.get("strict_prefilter") or not (details.get("prefilter_config") or {}).get("enabled") or details["prefilter_config"].get("protected_wallets_exempt") is not False:
         raise ValueError("Strict prefilter snapshot required")
@@ -32,19 +32,37 @@ def specs(wallets,end,include_catalog=True):
           ("discipline_risk",w,"risk",{},False),
           ("account_portfolio",w,"account_portfolio",{"all_dexes":"true"},False),
           ("equity_history",w,"equity_history",{"start_time":start,"end_time":end-1,"limit":2160},True),
-          ("completed_trades",w,"completed_trades",{"start_time":start,"end_time":end-1,"limit":500},True),
+          ("completed_trades",w,"completed_trades",{"start_time":start,"end_time":end-1,"limit":100},True),
+          ("discipline_open_orders",w,"open_orders",{"all_dexes":"true"},False),
+          ("discipline_order_history",w,"order_history",{},False),
           ("pnl_calendar",w,"pnl_calendar",{"from":day(end-91*DAY),"to":day(end-DAY)},True),
         ])
         if end>lev.EARLIEST:
-            for kind in lev.TYPES:result.append(("l1_actions",w,"l1_"+kind,{"action_type":kind,"start_time":max(start,lev.EARLIEST),"end_time":end-1,"limit":1000},True))
+            for kind in lev.TYPES:result.append(("l1_actions",w,"l1_"+kind,{"action_type":kind,"start_time":max(start,lev.EARLIEST),"end_time":end-1,"limit":100},True))
     return result
 
 def normalize(store,route,w,dataset,q,payload):
     # Every page has already been retained in the ledger. Unknown schemas fail closed.
     if route=="official_cts":return cts.save(store,cts.parse(payload,w))
-    if route=="discipline_risk":return disc.save(store,disc.parse(payload,w,"risk"))
-    if route=="account_portfolio":return lev.save_positions(store,w,lev.parse_positions(payload,w))
-    if route=="equity_history":return eq.save(store,w,eq.parse_page(payload,q["start_time"],q["end_time"]))
+    if route in ("discipline_risk","discipline_open_orders","discipline_order_history"):
+        evidence=disc.parse(payload,w,dataset)
+        # Do not certify absence of protection from an unverified order schema.
+        if dataset!="risk":evidence["complete"]=False
+        return disc.save(store,evidence)
+    if route=="account_portfolio":
+        from .neon_store import stamp
+        rows=lev.parse_positions(payload,w)
+        with store.db.transaction():
+            for r in rows:
+                old=store.db.execute("""SELECT signed_size,margin_mode,leverage,margin_usd,notional_usd FROM whale.position_leverage_observations WHERE address=%s AND source=%s AND observed_at=%s AND market=%s""",(w,r["source"],stamp(r["time"]),r["coin"])).fetchone()
+                if old is not None and tuple(old)!=(r["size"],r["mode"],r["leverage"],r["margin_usd"],r["notional"]):raise ValueError("Conflicting portfolio observation")
+            return lev.save_positions(store,w,rows)
+    if route=="equity_history":
+        rows=eq.parse_page(payload,q["start_time"],q["end_time"])
+        with store.db.transaction():
+            known=dict(eq.load(store,w,q["start_time"],q["end_time"]))
+            if any(t in known and known[t]!=v for t,v in rows):raise ValueError("Conflicting equity observation")
+            return eq.save(store,w,rows)
     if route=="completed_trades":
         rows=tr.parse_page(payload,q["start_time"],q["end_time"])
         with store.db.transaction():
@@ -53,7 +71,12 @@ def normalize(store,route,w,dataset,q,payload):
             return tr.save(store,w,rows)
     if route=="pnl_calendar":
         from datetime import date
-        return pnl.save(store,w,pnl.CALENDAR,pnl.parse(payload,pnl.CALENDAR,date.fromisoformat(q["from"]),date.fromisoformat(q["to"])))
+        lo,hi=date.fromisoformat(q["from"]),date.fromisoformat(q["to"])
+        rows=pnl.parse(payload,pnl.CALENDAR,lo,hi)
+        with store.db.transaction():
+            known={r["day"]:r for r in pnl.load(store,w,pnl.CALENDAR,lo,hi)}
+            if any(r["day"] in known and any(r[k]!=known[r["day"]][k] for k in ("pnl","equity","flow")) for r in rows):raise ValueError("Conflicting PnL revision")
+            return pnl.save(store,w,pnl.CALENDAR,rows)
     if route=="l1_actions":
         rows=lev.parse_actions(payload,q["start_time"],q["end_time"],q["action_type"])
         from .neon_store import stamp
@@ -94,7 +117,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
         plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None))
     first_max=sum(x["ceiling"] or 0 for x in plan if not x["replay"]) if all(x["ceiling"] is not None for x in plan) else None
     if execute and first_max is not None and used+first_max>monthly_cap:raise BudgetError("First-page quote total exceeds ceiling; no new calls")
-    output=[]
+    output=[];failed_datasets=set()
     def guarded_quote(url):
         maximum=quote(url)
         if consumed(store)+maximum>monthly_cap:raise BudgetError("Cumulative execution ceiling")
@@ -105,6 +128,8 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
             route,w,dataset,q=x["route"],x["address"],x["dataset"],x["params"]
             # Defense in depth: no wallet outside strict admission can reach the paid client.
             if w is not None and w not in wallets:raise BudgetError("Wallet not admitted")
+            if dataset in failed_datasets and not x["replay"]:
+                output.append(dict(x,status="BLOCKED_AFTER_SCHEMA_FAILURE",coverage_verified=False));continue
             try:
                 if x["multi"]:
                     n=0
@@ -121,11 +146,12 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
                     normalize(store,route,w,dataset,q,prior[2]);n=1
                 output.append(dict(x,status="PARSED",pages=n,coverage_verified=False))
             except (ValueError,TypeError,KeyError,AttributeError,Incomplete) as exc:
+                failed_datasets.add(dataset)
                 output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
             print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
     return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
         monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,plan=plan,results=output,approved_kpis=False,
-        complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh.")
+        complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh. Order evidence remains unapproved; history is capped, not full 90 days.")
 
 def main():
     p=argparse.ArgumentParser()
