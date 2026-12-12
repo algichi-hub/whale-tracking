@@ -24,19 +24,20 @@ class ClientTests(unittest.TestCase):
         response.read.return_value=b'{"rows":[]}'
         costs=[]
         with patch.dict(os.environ,{"HYPERDASH_API_KEY":"fake"}):
-            self.assertEqual(transport(request_spec("equity_history",W)[0],opener=lambda *a,**k:response,on_credits=costs.append),{"rows":[]})
+            self.assertEqual(transport(request_spec("equity_history",W)[0],opener=lambda *a,**k:response,on_credits=costs.append,max_credits=2),{"rows":[]})
         self.assertEqual(costs,[2])
     def test_ranking_not_approved(self):
         with self.assertRaises(PermissionError): fetch()
     def test_ranking_regression(self):
         rows=[{"address":"0x"+format(i,"040x"),"rank":i} for i in range(1,101)]
-        with patch("whale_tracking.hyperdash_ranking.transport",return_value={"data":rows}) as f:
-            self.assertEqual(fetch(True),rows)
+        with patch("whale_tracking.hyperdash_ranking.quote",return_value=3), patch("whale_tracking.hyperdash_ranking.transport",return_value={"data":rows}) as f:
+            self.assertEqual(fetch(True,max_credits=3),rows)
             f.assert_called_once()
     def client(self,results,**kw):
         store=MagicMock()
         store.db.transaction.return_value=nullcontext()
         store.db.execute.side_effect=[self.cursor(v) for v in results]
+        kw.setdefault('quoter',lambda url: 1)
         return PaidClient(store,**kw)
     @staticmethod
     def cursor(v):
@@ -51,10 +52,11 @@ class ClientTests(unittest.TestCase):
         c=self.client([None,None],approved=True)
         with self.assertRaises(BudgetError): c.page("equity_history",W)
     def test_cap_block(self):
-        c=self.client([None,None,(True,10),(False,),(9,)],approved=True)
+        c=self.client([None,None,(True,10),(False,),(10,)],approved=True)
         with self.assertRaises(BudgetError): c.page("equity_history",W,estimate=2)
     def test_reservation_and_success(self):
-        def fake(url,on_credits):
+        def fake(url,on_credits,max_credits):
+            self.assertEqual(max_credits,1)
             on_credits(1)
             return {"rows":[1]}
         c=self.client([None,None,(True,10),(False,),(0,),(123,),None],approved=True,fetch=fake)
