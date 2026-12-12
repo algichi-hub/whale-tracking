@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import MagicMock,patch
 from whale_tracking.three_contracts import SPECS,CAP,RESERVE,run
 from whale_tracking.hyperdash_client import BudgetError,accepted_price_version,request_spec
-from whale_tracking.hyperdash_cts import parse
+from whale_tracking.hyperdash_cts import parse,compare
 from whale_tracking.global_quotes import classify_receipt,optimize,specifications
 from whale_tracking.hyperdash_equity import MARIA
 
@@ -55,3 +55,10 @@ class ThreeContractsTests(unittest.TestCase):
         self.assertEqual(optimize([dict(spec,status=status,max_credits=0)],382)["selected"],[])
     def test_actions_route(self):
         self.assertIn("/actions?",request_spec("l1_actions",MARIA,{"limit":10})[0])
+
+    def test_day_precision_not_exact(self):
+        r=parse({"data":[{"copy_score":"97.73","quality":"0.86","consistency":"0.95","replicability":"0.95","as_of":"2026-12-10"}],"meta":{"address":MARIA}},MARIA)
+        result=compare({"score":70,"status":"COMPLETE","verified_coverage_pct":100},r,r["as_of"])
+        self.assertIsNone(result["delta"])
+        self.assertEqual(result["status"],"NOT_COMPARABLE")
+        self.assertIn("provider_cutoff_day_precision",result["reasons"])
