@@ -5,12 +5,14 @@ from decimal import Decimal
 from .core import address
 from .network import RateLimiter
 
-def connect_verified(dsn, **kwargs):
+def connect_verified(dsn, resilience=None, **kwargs):
+    from .resilience import policy
+    p=policy(resilience)
     import certifi
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
     ca=conninfo_to_dict(dsn).get("sslrootcert") or os.environ.get("PGSSLROOTCERT") or certifi.where()
-    return psycopg.connect(dsn,sslmode="verify-full",sslrootcert=ca,connect_timeout=15,**kwargs)
+    return psycopg.connect(dsn,sslmode="verify-full",sslrootcert=ca,connect_timeout=p["connect_timeout_seconds"],keepalives=p["keepalives"],keepalives_idle=p["keepalives_idle"],keepalives_interval=p["keepalives_interval"],keepalives_count=p["keepalives_count"],**kwargs)
 
 def stamp(ms):
     return datetime.fromtimestamp(int(ms)/1000, timezone.utc)
@@ -34,11 +36,11 @@ def fill_dict(row):
     return f
 
 class NeonStore:
-    def __init__(self, dsn=None, network=None):
+    def __init__(self, dsn=None, network=None, resilience=None):
         from psycopg.types.json import Jsonb
         dsn=dsn or os.environ.get("WHALE_DATABASE_URL") or os.environ.get("DATABASE_URL")
         if not dsn: raise RuntimeError("WHALE_DATABASE_URL is required")
-        self.db=connect_verified(dsn,autocommit=True)
+        self.db=connect_verified(dsn,resilience=resilience,autocommit=True)
         self.json=Jsonb
         self.limiter=RateLimiter(**(network or {}))
         self.cache={}
