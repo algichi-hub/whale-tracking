@@ -64,6 +64,31 @@ class NeonStore:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(address,source,market,fill_id) DO NOTHING""",
                 [fill_record(wallet,f) for f in fills])
+    def order_evidence(self,wallet,start,end):
+        rows=self.db.execute("""SELECT market,order_id,max(executed_at) FROM whale.fills
+            WHERE address=%s AND source='hyperliquid' AND executed_at BETWEEN %s AND %s
+              AND market NOT LIKE '@%%' AND market NOT LIKE '#%%' AND market NOT LIKE '%%/%%'
+            GROUP BY market,order_id""",(address(wallet),stamp(start),stamp(end)))
+        orders={}; unknown=None
+        for market,oid,t in rows:
+            ms=int(t.timestamp()*1000)
+            if oid is None: unknown=ms if unknown is None else max(unknown,ms)
+            else: orders[(market,str(oid))]=ms
+        return orders,unknown
+
+    def load_order_progress(self,wallet):
+        row=self.db.execute("SELECT metadata->'prefilter_v3' FROM whale.collection_progress WHERE address=%s",(address(wallet),)).fetchone()
+        return row[0] if row and row[0] else {}
+
+    def save_order_progress(self,wallet,progress):
+        with self.db.transaction():
+            self.add(wallet)
+            self.db.execute("""INSERT INTO whale.collection_progress(address,metadata)
+                VALUES (%s,jsonb_build_object('prefilter_v3',%s::jsonb))
+                ON CONFLICT(address) DO UPDATE SET
+                metadata=whale.collection_progress.metadata || excluded.metadata,updated_at=now()""",
+                (address(wallet),self.json(progress)))
+
     def load_prefilter_progress(self,wallet):
         row=self.db.execute("SELECT metadata->'prefilter_v2' FROM whale.collection_progress WHERE address=%s",(address(wallet),)).fetchone()
         return row[0] if row and row[0] else {}
@@ -121,7 +146,7 @@ class NeonStore:
                     fs=meta.pop("fills"); self._write_fills(w,fs)
                     meta["fill_ids"]=[[f["coin"],str(f["tid"])] for f in fs]
                 self.db.execute("""INSERT INTO whale.collection_progress(address,metadata) VALUES (%s,%s)
-                    ON CONFLICT(address) DO UPDATE SET metadata=excluded.metadata || CASE WHEN whale.collection_progress.metadata ? 'prefilter_v2' THEN jsonb_build_object('prefilter_v2',whale.collection_progress.metadata->'prefilter_v2') ELSE '{}'::jsonb END,updated_at=now()""",(w,self.json(meta)))
+                    ON CONFLICT(address) DO UPDATE SET metadata=excluded.metadata || (SELECT coalesce(jsonb_object_agg(key,value),'{}'::jsonb) FROM jsonb_each(whale.collection_progress.metadata) WHERE key IN ('prefilter_v2','prefilter_v3')),updated_at=now()""",(w,self.json(meta)))
         else:
             # API response cache is process-local; never store duplicate JSON in Neon.
             self.cache[key]=(time.time(),payload)
@@ -138,7 +163,7 @@ class NeonStore:
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT metadata FROM whale.collection_progress WHERE address=%s",(w,)).fetchone()
             if not row or not row[0]:return None
-            meta=dict(row[0]); meta.pop("prefilter_v2",None)
+            meta=dict(row[0]); meta.pop("prefilter_v2",None); meta.pop("prefilter_v3",None)
             if not meta:return None
             ids={tuple(x) for x in meta.pop("fill_ids",[])}
             meta["fills"]=[f for f in self._fills(w,meta["start"],meta["end"]) if (f["coin"],str(f["tid"])) in ids]
