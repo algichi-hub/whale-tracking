@@ -56,10 +56,10 @@ def publish(store,rows):
     with store.db.transaction(),store.db.cursor() as cur:
         cur.execute("INSERT INTO whale.market_catalog_runs(source,digest,row_count) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING digest",(SOURCE,key,len(rows)))
         if cur.fetchone() is None: return False
-        for r in rows:
-            cur.execute("SELECT raw FROM whale.market_taxonomy WHERE source=%s AND market=%s AND effective_at=%s",(SOURCE,r["market"],stamp(r["time"])))
-            previous=cur.fetchone()
-            if previous is not None and previous[0]!=r["raw"]: raise ValueError("Conflicting persisted taxonomy revision")
+        cur.execute("SELECT market,effective_at,raw FROM whale.market_taxonomy WHERE source=%s AND market=ANY(%s)",(SOURCE,sorted({r["market"] for r in rows})))
+        previous={(m,int(t.timestamp()*1000)):raw for m,t,raw in cur.fetchall()}
+        if any((r["market"],r["time"]) in previous and previous[(r["market"],r["time"])]!=r["raw"] for r in rows):
+            raise ValueError("Conflicting persisted taxonomy revision")
         cur.executemany("""INSERT INTO whale.market_taxonomy(source,market,effective_at,asset_class,sector,category,display_name,raw)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
             [(SOURCE,r["market"],stamp(r["time"]),r["asset_class"],r["sector"],r["category"],r["display_name"],store.json(r["raw"])) for r in rows])
