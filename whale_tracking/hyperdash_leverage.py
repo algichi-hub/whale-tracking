@@ -92,6 +92,7 @@ def range_for(prior,start,end):
         start=max(start,prior["end"]-DAY)
     return start,end
 def acquire_actions(store,client,wallet,start,end,kind,estimate):
+    from .durable_pages import adapter_pages
     if kind not in TYPES: raise ValueError("Unsupported action")
     dataset="l1_"+kind
     row=store.db.execute("SELECT details FROM whale.sync_checkpoints WHERE address=%s AND source=%s AND dataset=%s",(wallet,SOURCE,dataset)).fetchone()
@@ -99,7 +100,7 @@ def acquire_actions(store,client,wallet,start,end,kind,estimate):
     target=range_for(prior,start,end)
     if target is None: return dict(pages=0,http_requests=0)
     a,b=target; pages=0; initial=client.requests
-    for payload in client.pages("l1_actions",wallet,{"action_type":kind,"start_time":a,"end_time":b,"limit":1000},estimate=estimate,ttl_seconds=DAY//1000):
+    for payload in adapter_pages(store,client,"l1_actions",wallet,dataset,{"start":a,"end":b},{"action_type":kind,"start_time":a,"end_time":b,"limit":1000},estimate=estimate,ttl_seconds=DAY//1000):
         rows=parse_actions(payload,a,b,kind)
         with store.db.transaction(),store.db.cursor() as cur:
             cur.executemany("""INSERT INTO whale.leverage_actions(address,source,event_id,observed_at,action_type,market,asset_id,margin_mode,leverage,margin_delta_raw,accepted,raw)
