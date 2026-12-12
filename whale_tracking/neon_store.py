@@ -174,6 +174,11 @@ class NeonStore:
                 end=stamp(row[1]).date()-timedelta(days=1)
                 raw["hyperdash_pnl_approved"]=True
                 raw["hyperdash_pnl_calendar"]=load_pnl(self,w,CALENDAR,end-timedelta(days=90),end)
+            leverage_approved=self.db.execute("""SELECT coalesce((value->'addresses') ? %s,false)
+                FROM whale.pipeline_settings WHERE key='hyperdash_margin_approved'""",(w,)).fetchone()
+            if leverage_approved and leverage_approved[0]:
+                from .hyperdash_leverage import load_positions,merge_margins
+                raw["historical_position_margins"]=merge_margins(raw["historical_position_margins"],load_positions(self,w,row[0],row[1]))
             return raw
         if key.startswith("collect_checkpoint:"):
             w=key.split(":",1)[1]
