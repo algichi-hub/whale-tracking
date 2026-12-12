@@ -43,9 +43,12 @@ def acquire(store,client,wallet,dataset,estimate):
     payload=client.page(route,wallet,{"all_dexes":"true"} if dataset=="open_orders" else {},estimate=estimate,ttl_seconds=60 if dataset!="order_history" else 3600)
     return dict(inserted=save(store,parse(payload,wallet,dataset)),http_requests=client.requests-before)
 def latest(store,wallet,dataset):
-    r=store.db.execute("""SELECT payload FROM whale.discipline_evidence WHERE address=%s AND source='hyperdash' AND dataset=%s
+    r=store.db.execute("""SELECT payload,complete FROM whale.discipline_evidence WHERE address=%s AND source='hyperdash' AND dataset=%s
         ORDER BY observed_at DESC,digest DESC LIMIT 1""",(wallet,dataset)).fetchone()
-    return parse(r[0],wallet,dataset) if r else None
+    if not r:return None
+    result=parse(r[0],wallet,dataset)
+    result["complete"]=result["complete"] and r[1]
+    return result
 def protection(positions,evidence,position_time,max_age_ms=60000):
     """Compare only contemporaneous observations; coverage is observed not guaranteed execution."""
     result=[]
