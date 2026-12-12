@@ -159,7 +159,14 @@ class NeonStore:
             row=self.db.execute("SELECT window_start_ms,window_end_ms,metadata FROM whale.wallet_collection WHERE address=%s",(w,)).fetchone()
             if row is None:return None
             if key.startswith("wallet_meta:"): return dict(row[2],start=row[0],end=row[1])
-            return dict(row[2],fills=self._fills(w,row[0],row[1]),historical_position_margins=self.margin_history(w,row[0],row[1]))
+            from .hyperdash_equity import load, HOUR
+            raw=dict(row[2],fills=self._fills(w,row[0],row[1]),historical_position_margins=self.margin_history(w,row[0],row[1]))
+            approved=self.db.execute("""SELECT coalesce((value->'addresses') ? %s,false)
+                FROM whale.pipeline_settings WHERE key='hyperdash_equity_approved'""",(w,)).fetchone()
+            if approved and approved[0]:
+                raw["hyperdash_equity_approved"]=True
+                raw["hyperdash_equity"]=load(self,w,row[0]-2*HOUR,row[1])
+            return raw
         if key.startswith("collect_checkpoint:"):
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT metadata FROM whale.collection_progress WHERE address=%s",(w,)).fetchone()
