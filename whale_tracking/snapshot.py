@@ -7,6 +7,7 @@ from pathlib import Path
 from .neon_store import NeonStore
 from .hyperdash_ranking import fetch, normalize
 from .core import collect
+from .prefilter import screen
 from .market_data import sync
 from .evaluation import evaluate
 from .persist_results import persist_results
@@ -84,23 +85,44 @@ def main(argv=None):
         if len(targets)<(10 if a.pilot else 100):
             raise RuntimeError("Incomplete target universe")
         end=int(time.time()//3600*3600000)
+        prefilter=config("prefilter")
+        protected={r[0] for r in db.execute("SELECT address FROM whale.active_wallets WHERE protected")}
+        accepted=[]; decisions={}
+        def progress(i):
+            db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False,"prefilter":decisions}),run))
         for i,w in enumerate(targets,1):
             previous=s.get("wallet:"+w)
-            if not previous or previous["end"]<end or not previous.get("fill_audit",{}).get("sweep_finished"):
-                collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24),end_ms=end)
+            prepared=None
+            if prefilter["enabled"] and not (prefilter["protected_wallets_exempt"] and w in protected):
+                prepared=screen(s,w,end,prefilter,previous)
+                decisions[w]={k:v for k,v in prepared.items() if k!="fills"}
+                progress(i-1)
+                if prepared["status"]!="COMPATIBLE":
+                    print(f"{i}/{len(targets)} {w} {prepared['status']} {prepared['reason']}",flush=True)
+                    progress(i)
+                    continue
+            else:
+                decisions[w]={"status":"PROTECTED" if w in protected else "DISABLED"}
+            if not previous or previous["end"]!=end or not previous.get("fill_audit",{}).get("sweep_finished"):
+                collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24),end_ms=end,prepared=prepared)
+            accepted.append(w)
             current=s.get("wallet:"+w)
             if not current or current["end"]!=end:
                 raise RuntimeError("Missing or inconsistent collection window")
-            db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False}),run))
+            progress(i)
             print(f"{i}/{len(targets)} {w}",flush=True)
+        if not accepted:
+            db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now() WHERE id=%s",(run,))
+            print("No eligible wallets",run)
+            return
         market=sync(s,120,True,now=end)
         if market["missing"]:
             raise RuntimeError("Incomplete BTC candle data")
-        report=evaluate(s,config("evaluation"),"copytrade",config("classification"),targets)
-        if len(report["wallets"])!=len(targets) or any(r["status"]=="NO_DATA" for r in report["wallets"]):
+        report=evaluate(s,config("evaluation"),"copytrade",config("classification"),accepted)
+        if len(report["wallets"])!=len(accepted) or any(r["status"]=="NO_DATA" for r in report["wallets"]):
             raise RuntimeError("Incomplete evaluation")
         persist_results(report)
-        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
+        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":len(accepted),"window_end_ms":end,"prefilter":decisions,"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
         print("Snapshot evaluation saved",run)
     except BaseException:
         if run is not None:
