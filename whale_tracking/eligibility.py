@@ -59,6 +59,12 @@ def metrics(raw):
     m.update(portfolio)
     m["quality"]={k:"ESTIMATED" if v is not None else "UNKNOWN" for k,v in portfolio.items()}
     m["portfolio_audit"]=audit
+    from .hyperdash_pnl import approved_metrics
+    premium,premium_audit=approved_metrics(raw)
+    if premium_audit is not None:
+        m.update(premium)
+        m["quality"].update({k:"ESTIMATED" for k in premium})
+        m["hyperdash_pnl_audit"]=premium_audit
     # Incomplete counts are lower bounds; missing coverage cannot prove a max or minimum.
     return m,verified
 
