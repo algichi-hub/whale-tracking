@@ -55,7 +55,9 @@ def acquire(store,wallet,end,cfg,previous=None):
             coverage_verified=False,covered_intervals=covered,checkpoint_resumed=bool(saved),
             fills=[],storage_mode="orders_only")
     d=over()
-    if d is not None: return result("EXCLUDED","max_orders_"+str(d))
+    if d is not None:
+        save()
+        return result("EXCLUDED","max_orders_"+str(d))
     upper=end
     for d in DAYS:
         lower=end-d*DAY; used=0
@@ -83,6 +85,7 @@ def acquire(store,wallet,end,cfg,previous=None):
         completed.append(d); upper=lower-1
     if counts()["90"]<windows["90"]["min_orders"]: return result("INDETERMINATE","minimum_not_verified")
     if unknown is not None: return result("INDETERMINATE","missing_order_ids")
+    save()
     # Admission is provisional. Promote only actual full payloads, with separate
     # coverage; an order-only checkpoint never certifies detailed fill coverage.
     full=merge(full+buffered_coverage)
@@ -112,7 +115,15 @@ def acquire(store,wallet,end,cfg,previous=None):
             if not saturated: break
             if latest<=cursor: return result("INDETERMINATE","detail_pagination_boundary")
             cursor=latest
+    # An API may omit older executions even after a completed traversal. Do not
+    # publish detailed analytics if known compact evidence cannot be recovered.
+    raw=store._fills(wallet,start,end)
+    reconstructed,missing=order_index(raw,end)
+    if missing is not None or any(reconstructed.get(k,-1)<t for k,t in orders.items()):
+        r=result("INDETERMINATE","detail_evidence_not_recovered")
+        r["detail_pages"]=hydration_pages
+        return r
     r=result("COMPATIBLE","observed_limits")
-    r.update(fills=store._fills(wallet,start,end),detail_pages=hydration_pages,storage_mode="full",
+    r.update(fills=raw,detail_pages=hydration_pages,storage_mode="full",
              detail_covered_intervals=full)
     return r
