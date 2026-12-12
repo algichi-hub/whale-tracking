@@ -62,6 +62,20 @@ class NeonStore:
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 ON CONFLICT(address,source,market,fill_id) DO NOTHING""",
                 [fill_record(wallet,f) for f in fills])
+    def load_prefilter_progress(self,wallet):
+        row=self.db.execute("SELECT metadata->'prefilter_v2' FROM whale.collection_progress WHERE address=%s",(address(wallet),)).fetchone()
+        return row[0] if row and row[0] else {}
+
+    def save_prefilter_page(self,wallet,fills,progress):
+        # Atomic: never advance the cursor without committing the corresponding fills.
+        with self.db.transaction():
+            self._write_fills(wallet,fills)
+            self.db.execute("""INSERT INTO whale.collection_progress(address,metadata)
+                VALUES (%s,jsonb_build_object('prefilter_v2',%s::jsonb))
+                ON CONFLICT(address) DO UPDATE SET
+                metadata=whale.collection_progress.metadata || excluded.metadata,updated_at=now()""",
+                (address(wallet),self.json(progress)))
+
     def capture_margins(self,wallet,state,fills,allow_network=False):
         from .margin_history import observations
         from .core import free_request
@@ -105,7 +119,7 @@ class NeonStore:
                     fs=meta.pop("fills"); self._write_fills(w,fs)
                     meta["fill_ids"]=[[f["coin"],str(f["tid"])] for f in fs]
                 self.db.execute("""INSERT INTO whale.collection_progress(address,metadata) VALUES (%s,%s)
-                    ON CONFLICT(address) DO UPDATE SET metadata=excluded.metadata,updated_at=now()""",(w,self.json(meta)))
+                    ON CONFLICT(address) DO UPDATE SET metadata=excluded.metadata || CASE WHEN whale.collection_progress.metadata ? 'prefilter_v2' THEN jsonb_build_object('prefilter_v2',whale.collection_progress.metadata->'prefilter_v2') ELSE '{}'::jsonb END,updated_at=now()""",(w,self.json(meta)))
         else:
             # API response cache is process-local; never store duplicate JSON in Neon.
             self.cache[key]=(time.time(),payload)
@@ -122,7 +136,9 @@ class NeonStore:
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT metadata FROM whale.collection_progress WHERE address=%s",(w,)).fetchone()
             if not row or not row[0]:return None
-            meta=dict(row[0]); ids={tuple(x) for x in meta.pop("fill_ids",[])}
+            meta=dict(row[0]); meta.pop("prefilter_v2",None)
+            if not meta:return None
+            ids={tuple(x) for x in meta.pop("fill_ids",[])}
             meta["fills"]=[f for f in self._fills(w,meta["start"],meta["end"]) if (f["coin"],str(f["tid"])) in ids]
             return meta
         item=self.cache.get(key)
