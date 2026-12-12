@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from .core import address
 from .hyperdash_equity import DAY
+from .hyperdash_client import ROUTES,request_spec
 from .hyperdash_leverage import EARLIEST
 
 BASIC=("equity_history","completed_trades","pnl90d","official_cts")
@@ -85,10 +86,24 @@ def build(inventory,cfg,max_requests=60):
         r["identity"]=canonical([r["address"],r["endpoint"],r["start_ms"],r["end_ms"]])
         estimate=cfg.get("estimates",{}).get(r["endpoint"])
         r["estimate"]=estimate if type(estimate) is int and estimate>0 else None
+        # Match only exact adapter query shapes, never an approximate wallet/endpoint cache hit.
+        ep=r["endpoint"]; params=None; route=ep
+        if ep.startswith("l1_"):
+            route="l1_actions";params={"action_type":ep[3:],"start_time":r["start_ms"],"end_time":r["end_ms"],"limit":1000}
+        elif ep=="completed_trades":params={"start_time":r["start_ms"],"end_time":r["end_ms"],"limit":500}
+        elif ep=="account_portfolio":params={"all_dexes":"true"}
+        if params is not None and route in ROUTES:
+            _,h=request_spec(route,r["address"],params)
+            r["request_hash"]=h
+            r["cache_available"]=any(x["endpoint"]==route and x["hash"]==h and x.get("cached") for x in ledger)
+            r["unresolved_exact_request"]=any(x["endpoint"]==route and x["hash"]==h and x["status"]=="error" for x in ledger)
+        else:
+            r["cache_available"]=False;r["unresolved_exact_request"]=False
         reasons=[]
         if not cfg.get("enabled") or not policy.get("enabled"):reasons.append("paid_disabled")
         if remaining<=0:reasons.append("budget_exhausted")
-        if unresolved:reasons.append("unreconciled_ledger")
+        if unresolved or r["unresolved_exact_request"]:reasons.append("unreconciled_ledger")
+        if r["cache_available"]:reasons.append("cached_page_replay_first")
         if r["endpoint"] not in CONTRACTS:reasons.append("contract_unverified")
         if r["estimate"] is None:reasons.append("unknown_cost")
         if i>=max_requests:reasons.append("outside_request_cap")
@@ -97,7 +112,7 @@ def build(inventory,cfg,max_requests=60):
     return dict(snapshot_id=inventory["snapshot_id"],end_ms=end,wallet_counts=dict(Counter(w["tier"] for w in wallets.values())),
         endpoint_counts=dict(Counter(r["endpoint"] for r in pending)),coverage_counts=dict(Counter(r["coverage"] for r in items)),total_candidates=len(pending),
         max_requests=max_requests,first_batch_candidates=min(max_requests,len(pending)),estimated_credits=None if any(r["estimate"] is None for r in pending) else sum(r["estimate"] for r in pending),
-        monthly_cap=policy.get("cap"),recorded_monthly_credits=used,remaining_budget=remaining,unresolved_ledger=unresolved,network_calls=0,authorized_requests=0,
+        monthly_cap=policy.get("cap"),recorded_monthly_credits=used,remaining_budget=remaining,unresolved_ledger=unresolved,network_calls=0,authorized_requests=0,cached_first_pages=sum(r["cache_available"] for r in pending),
         wallets=list(wallets.values()),items=items,plan_id=canonical([inventory["snapshot_id"],[(r["identity"],r["blockers"]) for r in pending]]))
 def inventory(store):
     row=store.db.execute(SQL).fetchone()
