@@ -10,7 +10,7 @@ from .four_contracts import receipt
 from .durable_pages import job_pages,continuation
 from . import hyperdash_equity as eq,hyperdash_trades as tr,hyperdash_pnl as pnl,hyperdash_leverage as lev,hyperdash_cts as cts,market_catalog as cat,discipline as disc
 from .core import address
-from .full_enrichment_checks import historical_coverage,guard_history,summarize,record,pilot_ok,pilot_candidates
+from .full_enrichment_checks import historical_coverage,guard_history,summarize,record,pilot_ok,pilot_candidates,response_rows,guard_url
 import time
 from .full_quote_diagnostics import diagnostics,intervals,error_details,HISTORICAL,DEPTHS
 DATASETS=('official_cts','risk','account_portfolio','equity_history','completed_trades','open_orders','order_history','pnl_calendar','l1_updateLeverage','l1_updateIsolatedMargin','market_catalog')
@@ -155,13 +155,14 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     if execute and first_max is not None and used+first_max>monthly_cap:raise BudgetError("First-page quote total exceeds ceiling; no new calls")
     output=[];failed_datasets=set()
     def guarded_quote(url):
+        guard_url(url,int(time.time()*1000))
         maximum=quote(url)
         if consumed(store)+maximum>monthly_cap:raise BudgetError("Cumulative execution ceiling")
         return maximum
     if execute:
         client=PaidClient(store,approved=True,max_requests=max(1,len(plan)*max_pages),max_pages=max_pages,quoter=guarded_quote)
         for x in plan:
-            record(store,snapshot_id,x,"coverage",dict(x["coverage"] or {},status="REQUESTED",coverage_verified=False,approved=False))
+            record(store,snapshot_id,x,"coverage",dict(x["coverage"] or {},address=x["address"],params=x["params"],status="REQUESTED",coverage_verified=False,approved=False))
             route,w,dataset,q=x["route"],x["address"],x["dataset"],x["params"]
             # Defense in depth: no wallet outside strict admission can reach the paid client.
             if w is not None and w not in wallets:raise BudgetError("Wallet not admitted")
@@ -173,7 +174,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
                     n=0
                     for payload in job_pages(store,client,route,w,dataset,{"snapshot_id":snapshot_id,"query":q},q,max(1,x["ceiling"]),credit_cap=max(1,x["ceiling"])*max_pages):
                         normalize(store,route,w,dataset,q,payload);n+=1
-                        nonempty=nonempty or bool(payload if isinstance(payload,list) else payload.get("data",payload.get("rows")))
+                        nonempty=nonempty or bool(response_rows(payload))
                 else:
                     prior=receipt(store,route,x["hash"])
                     if prior is None:
@@ -191,10 +192,10 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
             except (ValueError,TypeError,KeyError,AttributeError,Incomplete) as exc:
                 failed_datasets.add(dataset)
                 output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
-            record(store,snapshot_id,x,"coverage",dict(x["coverage"] or {},status=output[-1]["status"],coverage_verified=False,approved=False))
+            record(store,snapshot_id,x,"coverage",dict(x["coverage"] or {},address=w,params=q,status=output[-1]["status"],coverage_verified=False,approved=False))
             print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
     return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
-        selected_datasets=sorted(selected),depth_days=depth,segment_days=segment,known_first_page_new_max=known_max,unquoted_count=sum(x["ceiling"] is None for x in plan),monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,quote_summary=summarize(all_plan),pilot_mode=pilot,plan=plan,results=output,approved_kpis=False,
+        selected_datasets=sorted(selected),depth_days=depth,segment_days=segment,known_first_page_new_max=known_max,unquoted_count=sum(x["ceiling"] is None for x in plan),monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,quote_summary=summarize(all_plan),pilot_quote_summary=summarize(candidates),pilot_mode=pilot,plan=plan,results=output,approved_kpis=False,
         complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh. Order evidence remains unapproved; history is capped, not full 90 days.")
 
 def main():
