@@ -31,8 +31,8 @@ def main():
         db=s.db
         if not db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:
             raise RuntimeError("Another snapshot worker is active")
-        if not db.execute("SELECT EXISTS(SELECT 1 FROM whale.schema_migrations WHERE version='008_publish_top100')").fetchone()[0]:
-            raise RuntimeError("Migration 008 required")
+        if not db.execute("SELECT EXISTS(SELECT 1 FROM whale.schema_migrations WHERE version='009_santoral_aliases')").fetchone()[0]:
+            raise RuntimeError("Migration 009 required")
         analytics=NeonStore(os.environ["WHALE_ANALYTICS_DATABASE_URL"])
         try:
             if analytics.db.execute("SELECT current_user").fetchone()[0]!="whale_analytics":
@@ -47,20 +47,21 @@ def main():
             if a.ranking_file:
                 rows=normalize(json.loads(a.ranking_file.read_text(encoding="utf-8-sig")))
             else:
-                if not a.approve_ranking or not a.estimated_credits or a.estimated_credits<1:
-                    raise RuntimeError("Ranking missing: supply file or explicit approval and estimated credits")
-                policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
-                used=db.execute("SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')").fetchone()[0]
-                if not policy or not policy[0] or used+a.estimated_credits>policy[1]:
-                    raise RuntimeError("Paid request blocked by database policy")
-                # A successful response survives failures in ranking publication.
                 cached=db.execute("SELECT response FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='success' AND requested_at>=now()-interval '30 days' AND response IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
                 if cached:
                     rows=normalize(cached[0])
                 else:
+                    if not a.approve_ranking or not a.estimated_credits or a.estimated_credits<1:
+                        raise RuntimeError("Ranking missing: supply file or explicit approval and estimated credits")
+                    policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
+                    used=db.execute("SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')").fetchone()[0]
+                    if not policy or not policy[0] or used+a.estimated_credits>policy[1]:
+                        raise RuntimeError("Paid request blocked by database policy")
+                    if db.execute("SELECT EXISTS(SELECT 1 FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='copytraders' AND status='planned' AND approved_at IS NOT NULL)").fetchone()[0]:
+                        raise RuntimeError("Unresolved paid request; reconcile before retry")
                     request_id=db.execute("INSERT INTO whale.api_requests(provider,endpoint,request_hash,status,approved_at,credits_estimated) VALUES ('hyperdash','copytraders','copytraders:100','planned',now(),%s) RETURNING id",(a.estimated_credits,)).fetchone()[0]
                     try:
-                        rows=fetch(True)
+                        rows=fetch(True, lambda credits: db.execute("UPDATE whale.api_requests SET credits_actual=%s WHERE id=%s",(credits,request_id)))
                         db.execute("UPDATE whale.api_requests SET status='success',response=%s WHERE id=%s",(s.json(rows),request_id))
                     except Exception:
                         db.execute("UPDATE whale.api_requests SET status='error' WHERE id=%s",(request_id,))
@@ -75,7 +76,8 @@ def main():
         for i,w in enumerate(targets,1):
             previous=s.get("wallet:"+w)
             if not previous or previous["end"]<end or not previous.get("fill_audit",{}).get("sweep_finished"):
-                collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24))
+                collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24),end_ms=end)
+            db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False}),run))
             print(f"{i}/{len(targets)} {w}",flush=True)
         market=sync(s,120,True)
         if market["missing"]:
