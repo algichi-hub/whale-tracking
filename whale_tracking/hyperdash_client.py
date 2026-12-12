@@ -9,6 +9,9 @@ from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 BASE = "https://data.hyperdash.com"
 # Only verified routes; add new routes with their acquisition adapters.
 ROUTES = {
+    "official_cts": "/v1/accounts/{address}/copy-score",
+    "market_catalog": "/v1/markets/catalog",
+    "discipline_risk": "/v1/accounts/{address}/risk",
     "copytraders": "/v1/traders/groups/copytraders",
     "pnl_calendar": "/v1/accounts/{address}/pnl-calendar",
     "equity_history": "/v1/accounts/{address}/account-value",
