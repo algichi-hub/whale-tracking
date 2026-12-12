@@ -1,10 +1,11 @@
-param([switch]$FullDiagnose,[string[]]$FullDatasets,[ValidateSet(1,7,14,30,60,90)][int]$FullDepth=90,[ValidateSet(1,7,14,30,60,90)][int]$FullSegment=90,[switch]$FullEnrichment,[switch]$ApproveFullEnrichment,[switch]$FullQuote,[int]$FullSnapshotId=0,[int]$FullMonthlyCap=0,[int]$FullMaxPages=5,[switch]$Consolidation,[switch]$ThreeContracts,[switch]$ApproveThreeContracts,[ValidateSet('all','l1_updateLeverage','l1_updateIsolatedMargin','account_portfolio')][string]$LeverageContractDataset='all',[switch]$FourContracts,[switch]$ApproveFourContracts,[ValidateSet('all','official_cts','market_catalog','risk','completed_trades')][string]$ContractDataset='all',[switch]$QuoteEnrichment,[switch]$QuoteOffline,[int]$QuoteBudget=466,[switch]$DisciplinePilot,[ValidateSet('open_orders','order_history','risk')][string]$DisciplineDataset='open_orders',[string]$DisciplineEvidenceFile,[switch]$ImportDisciplineEvidence,[switch]$CtsPilot,[string]$CtsScoreFile,[switch]$ImportCtsScore,[switch]$CatalogPilot,[string]$CatalogMappingFile,[switch]$ImportCatalogMapping,[switch]$LeveragePilot,[switch]$ApproveLeverage,[int]$LeverageCreditsPerPage=0,[int]$LeverageMaxRequests=1,[ValidateSet('updateLeverage','updateIsolatedMargin','portfolio')][string]$LeverageDataset='updateLeverage',[switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
+param([switch]$FullPilotValidation,[switch]$FullVerbosePlan,[switch]$FullDiagnose,[string[]]$FullDatasets,[ValidateRange(1,90)][int]$FullDepth=88,[ValidateRange(1,90)][int]$FullSegment=90,[switch]$FullEnrichment,[switch]$ApproveFullEnrichment,[switch]$FullQuote,[int]$FullSnapshotId=0,[int]$FullMonthlyCap=0,[int]$FullMaxPages=5,[switch]$Consolidation,[switch]$ThreeContracts,[switch]$ApproveThreeContracts,[ValidateSet('all','l1_updateLeverage','l1_updateIsolatedMargin','account_portfolio')][string]$LeverageContractDataset='all',[switch]$FourContracts,[switch]$ApproveFourContracts,[ValidateSet('all','official_cts','market_catalog','risk','completed_trades')][string]$ContractDataset='all',[switch]$QuoteEnrichment,[switch]$QuoteOffline,[int]$QuoteBudget=466,[switch]$DisciplinePilot,[ValidateSet('open_orders','order_history','risk')][string]$DisciplineDataset='open_orders',[string]$DisciplineEvidenceFile,[switch]$ImportDisciplineEvidence,[switch]$CtsPilot,[string]$CtsScoreFile,[switch]$ImportCtsScore,[switch]$CatalogPilot,[string]$CatalogMappingFile,[switch]$ImportCatalogMapping,[switch]$LeveragePilot,[switch]$ApproveLeverage,[int]$LeverageCreditsPerPage=0,[int]$LeverageMaxRequests=1,[ValidateSet('updateLeverage','updateIsolatedMargin','portfolio')][string]$LeverageDataset='updateLeverage',[switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
     if (!(Test-Path $python)) { throw 'Virtual environment missing' }
     if ($FullEnrichment) {
+        if ($FullPilotValidation -and (!$ApproveFullEnrichment -or $FullSnapshotId -le 0)) { throw 'FullPilotValidation requires explicit execution approval and snapshot ID' }
         if ($FullDiagnose -and ($ApproveFullEnrichment -or $FullSnapshotId -le 0)) { throw "FullDiagnose requires existing snapshot and no execution approval" }
         if ($Pilot -or $ApproveRanking -or $RankingFile) { throw 'FullEnrichment uses strict Top100 and existing ranking' }
         if ($ApproveFullEnrichment -and ($FullSnapshotId -le 0 -or $FullMonthlyCap -le 0)) { throw 'Explicit FullSnapshotId and FullMonthlyCap required' }
@@ -20,6 +21,8 @@ try {
         if ($FullSnapshotId -gt 0) { $fullArgs += @('--snapshot-id',"$FullSnapshotId") }
         if ($FullQuote) { $fullArgs += '--quote' }
         if ($FullDiagnose) { $fullArgs += '--diagnose' }
+        if ($FullPilotValidation) { $fullArgs += '--pilot-validation' }
+        if ($FullVerbosePlan) { $fullArgs += '--verbose-plan' }
         $fullArgs += @('--depth',"$FullDepth",'--segment',"$FullSegment")
         if ($FullDatasets) { $fullArgs += @('--datasets') + $FullDatasets }
         if ($ApproveFullEnrichment) { $fullArgs += @('--execute','--monthly-cap',"$FullMonthlyCap") }
@@ -27,7 +30,7 @@ try {
         if ($LASTEXITCODE) { throw 'Full enrichment failed' }
         return
     }
-    if ($ApproveFullEnrichment -or $FullQuote -or $FullDiagnose) { throw 'FullEnrichment required' }
+    if ($ApproveFullEnrichment -or $FullQuote -or $FullDiagnose -or $FullPilotValidation -or $FullVerbosePlan) { throw 'FullEnrichment required' }
     if ($Consolidation) {
         & $python -m whale_tracking.consolidation
         if ($LASTEXITCODE) { throw 'Consolidation report failed' }
