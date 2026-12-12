@@ -23,7 +23,7 @@ def parse(payload,wallet,dataset):
         w=r.get("address",r.get("wallet"))
         if w is not None and address(w)!=wallet:raise ValueError("Wrong wallet")
     if payload.get("next_cursor") or meta.get("next_cursor"):raise Incomplete("Unexpected pagination; evidence not complete")
-    t=meta.get("snapshot_time",meta.get("sweep_time",meta.get("time")))
+    t=meta.get("snapshot_time",meta.get("sweep_time",meta.get("time",meta.get("input_at") if dataset=="risk" else None)))
     t=time_ms(t) if t is not None else None
     complete=not (payload.get("truncated") or meta.get("truncated"))
     # History cap and current snapshots cannot prove full historical coverage.
