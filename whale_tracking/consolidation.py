@@ -1,7 +1,7 @@
 """Read-only premium shadow evaluation. Never publishes or authorizes metrics."""
-import argparse,json
+import argparse,json,os
 from pathlib import Path
-from .neon_store import NeonStore,stamp
+from .neon_store import NeonStore,stamp,connect_verified
 from .hyperdash_equity import load as equity_load,HOUR,DAY,missing_ranges
 from .hyperdash_leverage import load_positions,merge_margins,distribution
 from .sizing_metrics import sizing
@@ -35,12 +35,19 @@ def favorites_plan(inv,cfg):
         else:item["action"]="REVIEW_GAP"
     return plan
 
-def report(store):
+def local_scores(analytics,end):
+    rows=analytics.execute("""SELECT DISTINCT ON (address) address,local_cts FROM whale.dashboard_kpis
+        WHERE window_end_ms=%s AND window_days=90 AND scope='native' AND profile='copytrade'
+        ORDER BY address,evaluated_at DESC,model_version DESC""",(end,)).fetchall()
+    return dict(rows)
+
+def report(store,analytics):
     inv=inventory(store)
     cfg=json.loads(Path("config/evaluation.json").read_text(encoding="utf-8"))
     ecfg=json.loads(Path("config/hyperdash_enrichment.json").read_text(encoding="utf-8"))
     plan=favorites_plan(inv,ecfg)
     end=inv["end_ms"]
+    scores=local_scores(analytics,end)
     rows=[]
     for w in plan["wallets"]:
         a=w["address"]
@@ -53,9 +60,7 @@ def report(store):
         raw=dict(raw,historical_position_margins=store.margin_history(a,raw["start"],end))
         eq=equity_load(store,a,raw["start"]-2*HOUR,end)
         pos=load_positions(store,a,raw["start"],end)
-        local=store.db.execute("""SELECT result->'legacy'->'copy_trade_score' FROM whale.evaluation_results e JOIN whale.wallets w USING(wallet_id)
-            WHERE w.address=%s AND window_end_ms=%s AND window_days=90 AND scope='native' AND profile='copytrade'
-            ORDER BY evaluated_at DESC,model_version DESC LIMIT 1""",(a,end)).fetchone()
+        local=scores.get(a)
         official=store.db.execute("""SELECT score,as_of,components,inputs FROM whale.official_copy_scores WHERE address=%s AND source='hyperdash'
             AND as_of<=%s ORDER BY as_of DESC,observed_at DESC LIMIT 1""",(a,stamp(end))).fetchone()
         official=dict(score=float(official[0]),as_of=int(official[1].timestamp()*1000),components=official[2],inputs=official[3]) if official else None
@@ -64,15 +69,21 @@ def report(store):
         sizing_result["equity_missing_ranges_90d"]=missing_ranges([t for t,v in eq if v is not None and v>0],hi-90*DAY,hi)
         provider=trade_load(store,a,end-90*DAY,end)
         rows.append(dict(alias=w.get("alias"),address=a,status="EXPERIMENTAL",sizing=sizing_result,
-            cts=compare(local[0] or {} if local else {},official,end),trades=trade_compare(raw,provider,end-90*DAY,end)))
+            cts=compare(local or {},official,end),trades=trade_compare(raw,provider,end-90*DAY,end)))
     return dict(snapshot_id=inv["snapshot_id"],end_ms=end,approved=False,network_calls=0,wallets=rows,plan=plan)
 
 def main():
+    dsn=os.environ.get("WHALE_ANALYTICS_DATABASE_URL") or os.environ.get("DATABASE_ANALYTICS_URL")
+    if not dsn:raise RuntimeError("WHALE_ANALYTICS_DATABASE_URL is required")
     s=NeonStore()
     try:
-        with s.db.transaction():
-            s.db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            result=report(s)
+        with connect_verified(dsn,autocommit=True) as analytics:
+            with s.db.transaction(),analytics.transaction():
+                s.db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                analytics.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                if analytics.execute("SELECT current_user").fetchone()[0] not in ("whale_analytics","whale_reader"):
+                    raise RuntimeError("Expected analytics or reader role")
+                result=report(s,analytics)
         print(json.dumps(result,indent=2,default=str))
     finally:s.close()
 if __name__=="__main__":main()
