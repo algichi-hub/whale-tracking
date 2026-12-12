@@ -1,0 +1,148 @@
+"""Strict Top100 enrichment. Plan first; explicit approval and pinned snapshot required.
+No KPI approval, no purge, no ranking refresh. Raw unverified schemas remain blocked.
+"""
+import argparse,json
+from datetime import datetime,timezone,timedelta
+from .neon_store import NeonStore
+from .hyperdash_client import PaidClient,request_spec,quote,BudgetError,Incomplete
+from .four_contracts import receipt
+from .durable_pages import job_pages,continuation
+from . import hyperdash_equity as eq,hyperdash_trades as tr,hyperdash_pnl as pnl,hyperdash_leverage as lev,hyperdash_cts as cts,market_catalog as cat,discipline as disc
+from .core import address
+
+DAY=86400000
+BLOCKED={"pnl90d":"route not verified","open_orders":"response contract not verified","order_history":"response contract not verified"}
+def eligible(details):
+    if not details.get("strict_prefilter") or not (details.get("prefilter_config") or {}).get("enabled") or details["prefilter_config"].get("protected_wallets_exempt") is not False:
+        raise ValueError("Strict prefilter snapshot required")
+    decisions=details.get("prefilter") or {}
+    if details.get("wallet_count")!=100 or len(decisions)!=100:raise ValueError("Exactly 100 prefilter decisions required")
+    wallets=sorted(address(w) for w,d in decisions.items() if d.get("status")=="COMPATIBLE")
+    if len(set(wallets))!=len(wallets) or len(wallets)!=details.get("accepted_count"):raise ValueError("Admission count mismatch")
+    return wallets
+
+def specs(wallets,end,include_catalog=True):
+    start=end-90*DAY
+    day=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).date().isoformat()
+    result=[]
+    if wallets and include_catalog:result.append(("market_catalog",None,"market_catalog",{},False))
+    for w in wallets:
+        result.extend([
+          ("official_cts",w,"official_cts",{},False),
+          ("discipline_risk",w,"risk",{},False),
+          ("account_portfolio",w,"account_portfolio",{"all_dexes":"true"},False),
+          ("equity_history",w,"equity_history",{"start_time":start,"end_time":end-1,"limit":2160},True),
+          ("completed_trades",w,"completed_trades",{"start_time":start,"end_time":end-1,"limit":500},True),
+          ("pnl_calendar",w,"pnl_calendar",{"from":day(end-91*DAY),"to":day(end-DAY)},True),
+        ])
+        if end>lev.EARLIEST:
+            for kind in lev.TYPES:result.append(("l1_actions",w,"l1_"+kind,{"action_type":kind,"start_time":max(start,lev.EARLIEST),"end_time":end-1,"limit":1000},True))
+    return result
+
+def normalize(store,route,w,dataset,q,payload):
+    # Every page has already been retained in the ledger. Unknown schemas fail closed.
+    if route=="official_cts":return cts.save(store,cts.parse(payload,w))
+    if route=="discipline_risk":return disc.save(store,disc.parse(payload,w,"risk"))
+    if route=="account_portfolio":return lev.save_positions(store,w,lev.parse_positions(payload,w))
+    if route=="equity_history":return eq.save(store,w,eq.parse_page(payload,q["start_time"],q["end_time"]))
+    if route=="completed_trades":
+        rows=tr.parse_page(payload,q["start_time"],q["end_time"])
+        with store.db.transaction():
+            known=dict(store.db.execute("SELECT trade_id,raw FROM whale.trades WHERE address=%s AND source='hyperdash' AND trade_id=ANY(%s)",(w,[r["trade_id"] for r in rows])).fetchall())
+            if any(r["trade_id"] in known and known[r["trade_id"]]!=r["raw"] for r in rows):raise ValueError("Conflicting trade")
+            return tr.save(store,w,rows)
+    if route=="pnl_calendar":
+        from datetime import date
+        return pnl.save(store,w,pnl.CALENDAR,pnl.parse(payload,pnl.CALENDAR,date.fromisoformat(q["from"]),date.fromisoformat(q["to"])))
+    if route=="l1_actions":
+        rows=lev.parse_actions(payload,q["start_time"],q["end_time"],q["action_type"])
+        from .neon_store import stamp
+        with store.db.transaction(),store.db.cursor() as cur:
+            known=dict(store.db.execute("SELECT event_id,raw FROM whale.leverage_actions WHERE address=%s AND source='hyperdash' AND event_id=ANY(%s)",(w,[r["id"] for r in rows])).fetchall())
+            if any(r["id"] in known and known[r["id"]]!=r["raw"] for r in rows):raise ValueError("Conflicting action")
+            cur.executemany("""INSERT INTO whale.leverage_actions(address,source,event_id,observed_at,action_type,market,asset_id,margin_mode,leverage,margin_delta_raw,accepted,raw)
+              VALUES (%s,'hyperdash',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+              [(w,r["id"],stamp(r["time"]),r["kind"],r["market"],r["asset"],r["mode"],r["leverage"],r["delta"],r["accepted"],store.json(r["raw"])) for r in rows])
+        return
+    if route=="market_catalog":return cat.publish(store,cat.parse(payload))
+    raise ValueError("Unsupported normalization")
+
+def consumed(store):
+    return int(store.db.execute("""SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests
+        WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')""").fetchone()[0])
+
+def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pages=5):
+    if type(max_pages) is not int or not 1<=max_pages<=20:raise ValueError("Invalid page bound")
+    if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise RuntimeError("Snapshot active")
+    row=store.db.execute("SELECT id,details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(snapshot_id,)).fetchone()
+    if not row:raise ValueError("Completed snapshot required")
+    wallets=eligible(row[1]);end=int(row[1]["window_end_ms"])
+    policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
+    used=consumed(store)
+    if execute and (not policy or not policy[0] or type(monthly_cap) is not int or monthly_cap<=used or monthly_cap>policy[1]):raise BudgetError("Explicit cumulative monthly ceiling required within Neon policy")
+    catalog_exists=store.db.execute("SELECT EXISTS(SELECT 1 FROM whale.market_catalog_runs WHERE source='hyperdash')").fetchone()[0]
+    plan=[];quotes={}
+    for route,w,dataset,q,multi in specs(wallets,end,not catalog_exists):
+        url,h=request_spec(route,w,q)
+        previous=receipt(store,route,h)
+        key=(route,json.dumps(q,sort_keys=True))
+        if previous:cost=int(previous[4])
+        elif execute or quote_only:
+            if key not in quotes:quotes[key]=quote(url)
+            cost=quotes[key]
+        else:cost=None
+        plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None))
+    first_max=sum(x["ceiling"] or 0 for x in plan if not x["replay"]) if all(x["ceiling"] is not None for x in plan) else None
+    if execute and first_max is not None and used+first_max>monthly_cap:raise BudgetError("First-page quote total exceeds ceiling; no new calls")
+    output=[]
+    def guarded_quote(url):
+        maximum=quote(url)
+        if consumed(store)+maximum>monthly_cap:raise BudgetError("Cumulative execution ceiling")
+        return maximum
+    if execute:
+        client=PaidClient(store,approved=True,max_requests=max(1,len(plan)*max_pages),max_pages=max_pages,quoter=guarded_quote)
+        for x in plan:
+            route,w,dataset,q=x["route"],x["address"],x["dataset"],x["params"]
+            # Defense in depth: no wallet outside strict admission can reach the paid client.
+            if w is not None and w not in wallets:raise BudgetError("Wallet not admitted")
+            try:
+                if x["multi"]:
+                    n=0
+                    for payload in job_pages(store,client,route,w,dataset,{"snapshot_id":snapshot_id,"query":q},q,max(1,x["ceiling"]),credit_cap=max(1,x["ceiling"])*max_pages):
+                        normalize(store,route,w,dataset,q,payload);n+=1
+                else:
+                    prior=receipt(store,route,x["hash"])
+                    if prior is None:
+                        client.page(route,w,q,estimate=max(1,x["ceiling"]))
+                        if client.halted:raise BudgetError("Unreconciled charge")
+                        prior=receipt(store,route,x["hash"])
+                    if not prior:raise BudgetError("Receipt missing")
+                    if continuation(prior[2]):raise Incomplete("Single-page contract continued")
+                    normalize(store,route,w,dataset,q,prior[2]);n=1
+                output.append(dict(x,status="PARSED",pages=n,coverage_verified=False))
+            except (ValueError,TypeError,KeyError,AttributeError,Incomplete) as exc:
+                output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
+            print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
+    return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
+        monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,plan=plan,results=output,approved_kpis=False,
+        complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh.")
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--snapshot-id",type=int)
+    p.add_argument("--quote",action="store_true")
+    p.add_argument("--execute",action="store_true")
+    p.add_argument("--monthly-cap",type=int)
+    p.add_argument("--max-pages",type=int,default=5)
+    a=p.parse_args()
+    if a.execute and not a.snapshot_id:p.error("Explicit strict snapshot ID required for execution")
+    s=NeonStore()
+    try:
+        sid=a.snapshot_id
+        if sid is None:
+            row=s.db.execute("SELECT id FROM whale.pipeline_runs WHERE mode='snapshot' AND status='completed' ORDER BY id DESC LIMIT 1").fetchone()
+            if not row:raise ValueError("No completed snapshot")
+            sid=row[0]
+        print(json.dumps(run(s,sid,a.execute,a.monthly_cap,a.quote,a.max_pages),indent=2,default=str))
+    finally:s.close()
+if __name__=="__main__":main()
