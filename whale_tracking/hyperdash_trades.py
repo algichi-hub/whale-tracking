@@ -75,13 +75,14 @@ def save(store,wallet,rows):
             ON CONFLICT(address,source,trade_id) DO NOTHING""",
             [(wallet,SOURCE,r["trade_id"],r["market"],r["side"],stamp(r["open"]),stamp(r["close"]),r["entry"],r["exit"],r["notional"],r["net"],r["fees"],r["funding"],store.json(r["raw"])) for r in rows])
 def acquire(store,client,wallet,start,end,estimate):
+    from .durable_pages import adapter_pages
     prior=checkpoint(store,wallet)
     target=next_range(prior,start,end)
     if target is None: return {"complete":True,"pages":0,"http_requests":0}
     a,b=target
     pages=0
     initial_requests=client.requests
-    for payload in client.pages(DATASET,wallet,{"start_time":a,"end_time":b,"limit":500},estimate=estimate,ttl_seconds=7*DAY//1000):
+    for payload in adapter_pages(store,client,DATASET,wallet,DATASET,{"start":a,"end":b},{"start_time":a,"end_time":b,"limit":500},estimate=estimate,ttl_seconds=7*DAY//1000):
         save(store,wallet,parse_page(payload,a,b))
         pages+=1
     if not pages: raise ValueError("No terminal page received")
