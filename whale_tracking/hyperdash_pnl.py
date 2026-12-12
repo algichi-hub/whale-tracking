@@ -84,7 +84,8 @@ def acquire(store,client,wallet,scope,start,end,estimate):
     before=load(store,wallet,scope,start,end)
     gaps=missing(before,start,end)
     if not gaps: return dict(new_days=0,complete=True,http_requests=0,revisions=0)
-    endpoint="pnl_calendar" if scope==CALENDAR else "pnl90d"
+    if scope!=CALENDAR: raise ValueError("Perp PnL HTTP route pending provider verification")
+    endpoint="pnl_calendar"
     params={"from":min(gaps).isoformat(),"to":max(gaps).isoformat()} if scope==CALENDAR else {}
     initial=client.requests; revisions=0; pages=0
     known={r["day"]:r for r in before}
@@ -108,3 +109,14 @@ def summary(rows,start,end):
     required=dates(start,end)
     if not required or any(d not in by or by[d]["pnl"] is None for d in required): return None
     return float(sum(by[d]["pnl"] for d in required))
+
+def approved_metrics(raw):
+    """Only explicit scope approval can feed existing provisional CTS risk metrics."""
+    if not raw.get("hyperdash_pnl_approved"): return {},None
+    end=datetime.fromtimestamp(raw["end"]/1000,timezone.utc).date()-timedelta(days=1)
+    rows=raw.get("hyperdash_pnl_calendar",[])
+    results={days:evaluate_window(rows,end-timedelta(days=days-1),end) for days in (30,90)}
+    # Account-calendar scope is not identical to native/perp trading PnL.
+    # Integrate only drawdown, and keep it estimated; never replace trading PnL.
+    metrics={f"drawdown_{d}d":r["drawdown"] for d,r in results.items() if r["drawdown"] is not None}
+    return metrics,{"source":SOURCE,"scope":CALENDAR,"windows":results,"quality":"ESTIMATED"}
