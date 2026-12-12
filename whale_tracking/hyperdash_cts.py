@@ -15,11 +15,11 @@ def score_value(v):
     except (ValueError,TypeError,OverflowError) as e: raise ValueError("Invalid score") from e
     if not isfinite(x) or not 0<=x<=100: raise ValueError("Score outside 0..100")
     return x
-def asof_ms(v):
+def asof_ms(v, *, allow_day=False):
     if v is None:return None
     if type(v) is int and v>0:return v
     if isinstance(v,str):
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}",v):
+        if allow_day and re.fullmatch(r"\d{4}-\d{2}-\d{2}",v):
             return int(datetime.fromisoformat(v).replace(tzinfo=timezone.utc).timestamp()*1000)
         d=datetime.fromisoformat(v.replace("Z","+00:00"))
         if d.tzinfo is not None:return int(d.timestamp()*1000)
@@ -49,7 +49,8 @@ def parse(payload,wallet):
     score=score_value(r.get("score",r.get("copy_score")))
     components=r.get("components",r.get("factors"))
     inputs=r.get("inputs",{})
-    if components is None and "copy_score" in r:
+    flat=components is None and "copy_score" in r
+    if flat:
         keys=("skill","quality","activity","consistency","replicability","gate","pnl_factor","drawdown_factor","volatility_factor")
         if not all(k in r for k in ("quality","consistency","replicability")):raise ValueError("Unknown flat score schema")
         components={k:r[k] for k in keys if k in r}
@@ -58,7 +59,7 @@ def parse(payload,wallet):
         inputs={k:v for k,v in r.items() if k not in keys and k not in ("copy_score","as_of","address","wallet")}
         inputs["as_of_precision"]="day" if isinstance(r.get("as_of"),str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}",r["as_of"]) else "timestamp"
     if not isinstance(components,dict) or not components or not isinstance(inputs,dict):raise ValueError("Unknown score component schema")
-    t=asof_ms(r.get("as_of"))
+    t=asof_ms(r.get("as_of"),allow_day=flat)
     # Canonical row identity preserves revisions and avoids repeated observations of identical data.
     digest=sha256(json.dumps(r,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
     return dict(wallet=wallet,digest=digest,score=score,components=components,inputs=inputs,as_of=t,raw=r)
@@ -91,13 +92,15 @@ def compare(local,official,end):
     result["official_score"]=official["score"]
     result["official_as_of"]=official.get("as_of")
     t=official.get("as_of")
+    day_precision=official.get("inputs",{}).get("as_of_precision")=="day"
+    if day_precision:result["reasons"].append("provider_cutoff_day_precision")
     if t is None:result["reasons"].append("provider_cutoff_unknown")
     elif t!=end:result["reasons"].append("different_window_cutoffs")
     if local.get("score") is None or local.get("status")!="COMPLETE" or local.get("verified_coverage_pct")!=100:
         result["reasons"].append("local_score_provisional")
     # Provider and local model definitions differ even with equal dates and coverage.
     result["reasons"].append("different_model_weights_and_scope")
-    if t==end and local.get("score") is not None and local.get("status")=="COMPLETE" and local.get("verified_coverage_pct")==100:
+    if not day_precision and t==end and local.get("score") is not None and local.get("status")=="COMPLETE" and local.get("verified_coverage_pct")==100:
         result["delta"]=official["score"]-local["score"]
         result["status"]="DESCRIPTIVE_ONLY"
     else:result["status"]="NOT_COMPARABLE"
