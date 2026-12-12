@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "protected_wallets_exempt": true,
+  "windows": {
+    "7": {
+      "max_orders": 50
+    },
+    "30": {
+      "max_orders": 200
+    },
+    "60": {
+      "max_orders": 400
+    },
+    "90": {
+      "min_orders": 50,
+      "max_orders": 600
+    }
+  },
+  "max_pages_per_window": 6
+}
