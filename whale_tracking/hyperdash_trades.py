@@ -1,7 +1,7 @@
 """Hyperdash closed-cycle enrichment. Provider cycles are separate from fill-derived metrics."""
 import hashlib
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from .neon_store import stamp
 from .core import reconstruct
 from .hyperdash_equity import DAY
@@ -10,7 +10,8 @@ DATASET="completed_trades"
 def number(value):
     if value is None: return None
     if isinstance(value,bool): raise ValueError("Invalid numeric field")
-    v=Decimal(str(value))
+    try: v=Decimal(str(value))
+    except (InvalidOperation,ValueError,TypeError) as exc: raise ValueError('Invalid numeric field') from exc
     if not v.is_finite(): raise ValueError("Nonfinite trade field")
     return v
 def pick(row,*keys):
@@ -52,6 +53,7 @@ def parse_page(payload,start,end):
         trade_id=pick(r,"trade_id","id")
         identity=str(trade_id) if trade_id is not None else hashlib.sha256(json.dumps([market,side,opened,closed],separators=(",",":")).encode()).hexdigest()
         row=dict(trade_id=identity,market=market,side=side,open=opened,close=closed,entry=entry,exit=exit,notional=nominal,net=net,fees=fees,funding=funding,raw=r)
+        if not identity: raise ValueError("Empty trade identity")
         if identity in out and out[identity]!=row: raise ValueError("Conflicting trade identity")
         out[identity]=row
     return sorted(out.values(),key=lambda x:(x["close"],x["trade_id"]))
@@ -60,6 +62,7 @@ def checkpoint(store,wallet):
         WHERE address=%s AND source=%s AND dataset=%s""",(wallet,SOURCE,DATASET)).fetchone()
     return r[0] if r else {}
 def next_range(previous,start,end):
+    if end<start or end-start>90*DAY: raise ValueError("Invalid trade window")
     # Only terminal, successful pagination advances coverage, including empty windows.
     if previous.get("start",end)<=start and previous.get("end",0)>=end: return None
     if previous.get("start",end)<=start<=previous.get("end",0)<end:
@@ -95,11 +98,21 @@ def compare(raw,provider,start,end):
         c=f["coin"];return not c.startswith(("@","#")) and "/" not in c
     local,_,uncertain=reconstruct(raw["fills"],perp)
     def key(m,s,o,c): return (m,s,o,c)
-    local={key(t["coin"],"long" if t["side"]>0 else "short",t["open"],t["close"]):t for t in local if start<=t["close"]<=end}
-    remote={key(t["market"],t["side"],t["open"],t["close"]):t for t in provider if t["open"]>=start and start<=t["close"]<=end}
+    from collections import defaultdict
+    left=defaultdict(list); right=defaultdict(list)
+    for t in local:
+        if start<=t["open"]<=t["close"]<=end:
+            left[key(t["coin"],"long" if t["side"]>0 else "short",t["open"],t["close"])].append(t)
+    eligible=[t for t in provider if not t["market"].startswith(("@","#")) and "/" not in t["market"] and start<=t["open"]<=t["close"]<=end]
+    for t in eligible:
+        right[key(t["market"],t["side"],t["open"],t["close"])].append(t)
+    ambiguous={k for k in left.keys()|right.keys() if len(left.get(k,[]))>1 or len(right.get(k,[]))>1}
+    local={k:v[0] for k,v in left.items() if k not in ambiguous}
+    remote={k:v[0] for k,v in right.items() if k not in ambiguous}
     shared=local.keys() & remote.keys()
-    differences=[float(remote[k]["net"]-remote[k]["funding"])-local[k]["pnl"] for k in shared if remote[k]["net"] is not None and remote[k]["funding"] is not None]
-    return dict(local_cycles=len(local),provider_cycles=len(provider),provider_in_window=len(remote),exact_matches=len(shared),
+    differences=[float(remote[k]["net"]-remote[k]["funding"])-local[k]["pnl"] for k in shared if remote[k]["net"] is not None and remote[k]["funding"] is not None and all(f.get("feeToken","USDC")=="USDC" for f in raw["fills"] if f["coin"]==k[0] and k[2]<=int(f["time"])<=k[3])]
+    return dict(local_cycles=len(local),provider_cycles=len(provider),provider_in_window=len(eligible),exact_matches=len(shared),
+        ambiguous_keys=len(ambiguous),provider_opened_before_window=sum(t["open"]<start<=t["close"]<=end for t in provider),
         local_only=len(local.keys()-remote.keys()),provider_only=len(remote.keys()-local.keys()),uncertain_local=uncertain,
         comparable_pnl=len(differences),mean_abs_pnl_difference=sum(map(abs,differences))/len(differences) if differences else None,
         note="Exact timestamps only; PnL comparison removes known funding; no replacement of local KPI")
