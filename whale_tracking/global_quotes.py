@@ -3,7 +3,7 @@ import argparse,json,re
 from datetime import datetime,timezone
 from urllib.parse import urlencode
 from urllib.error import HTTPError,URLError
-from .hyperdash_client import BASE,transport,BudgetError
+from .hyperdash_client import BASE,transport,BudgetError,accepted_price_version,request_spec,ROUTES
 from .neon_store import NeonStore
 from .universe_plan import inventory,build
 from pathlib import Path
@@ -43,7 +43,7 @@ def probe(spec,fetch=transport):
         raw=fetch(target,max_credits=0)
         if not isinstance(raw,dict):raise BudgetError("Invalid quote")
         q=raw.get("data",raw)
-        if not isinstance(q,dict) or q.get("route")!=route or type(q.get("price_version")) is not int or q["price_version"]!=1:raise BudgetError("Route or price version mismatch")
+        if not isinstance(q,dict) or q.get("route")!=route or not accepted_price_version(route,q.get("price_version")):raise BudgetError("Route or price version mismatch")
         cost=q.get("max_credits")
         if isinstance(cost,str) and re.fullmatch(r"[0-9]+",cost):cost=int(cost)
         if type(cost) is not int or cost<0:raise BudgetError("Invalid quote cost")
@@ -53,6 +53,17 @@ def probe(spec,fetch=transport):
         return dict(spec,status="HTTP_ERROR",http_status=e.code,error_body=e.read(4096).decode("utf-8",errors="replace"),max_credits=None)
     except (URLError,ValueError,BudgetError,TimeoutError) as e:
         return dict(spec,status="UNVERIFIED",error=str(e),quote_response=raw if "raw" in locals() else None,max_credits=None)
+def classify_receipt(spec,ledger):
+    ep=spec["endpoint"]
+    route={"risk":"discipline_risk","l1_updateLeverage":"l1_actions","l1_updateIsolatedMargin":"l1_actions"}.get(ep,ep)
+    if route not in ROUTES:return None
+    _,digest=request_spec(route,None if ep=="market_catalog" else MARIA,spec["params"])
+    matches=[r for r in ledger if r.get("endpoint")==route and r.get("hash")==digest]
+    if not matches:return None
+    if len(matches)==1 and matches[0].get("status")=="success" and matches[0].get("actual") is not None and matches[0].get("estimate") is not None and 0<=matches[0]["actual"]<=matches[0]["estimate"]:
+        return "RECEIPT_EXISTS_REPLAY_ONLY"
+    return "RECONCILIATION_REQUIRED"
+
 def optimize(quotes,budget):
     if type(budget) is not int or budget<0:raise ValueError("Invalid budget")
     # Maximize explicitly assigned validation value, break ties by lower cost.
@@ -83,11 +94,17 @@ def main(argv=None):
             if a.budget<0:p.error("Budget must be nonnegative")
             budget=min(budget,a.budget)
         specs=specifications(inv["end_ms"])
-        rows=[probe(x) if a.quote else dict(x,status="NOT_QUOTED",max_credits=None) for x in specs]
+        rows=[]
+        calls=0
+        for x in specs:
+            status=classify_receipt(x,inv.get("ledger",[]))
+            if status:rows.append(dict(x,status=status,max_credits=0));continue
+            rows.append(probe(x) if a.quote else dict(x,status="NOT_QUOTED",max_credits=None))
+            calls+=int(a.quote)
         result=dict(wallet=MARIA,snapshot_id=inv["snapshot_id"],remaining_budget=budget,quotes=rows,
-            optimization=optimize(rows,budget),quote_requests=len(rows) if a.quote else 0,data_requests=0,
+            optimization=optimize(rows,budget),quote_requests=calls,data_requests=0,
             authorized_requests=0,universe_candidates=plan["total_candidates"],unresolved_ledger=plan["unresolved_ledger"],
-            note="Catalog quote acceptance is not response schema verification. One page only; no acquisitions authorized.")
+            note="Existing receipts excluded from paid optimization, not proof of normalized coverage. Catalog quote acceptance is not response schema verification. One page only; no acquisitions authorized.")
         print(json.dumps(result,indent=2))
     finally:s.close()
 if __name__=="__main__":main()
