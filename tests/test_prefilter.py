@@ -65,3 +65,66 @@ class PrefilterTests(unittest.TestCase):
         with patch("whale_tracking.core.free_request",return_value=rows) as req:
             r=screen(Store(),W,END,CFG)
         self.assertEqual((r["status"],r["reason"],req.call_count),("EXCLUDED","max_orders_7",1))
+
+
+class DurableStore(Store):
+    def __init__(self,rows=()):
+        super().__init__(rows)
+        self.progress={}
+    def load_prefilter_progress(self,wallet): return self.progress
+    def save_prefilter_page(self,wallet,fills,progress):
+        self.rows.extend(fills)
+        self.progress=dict(progress)
+
+class ResumeTests(unittest.TestCase):
+    def test_resume_after_budget_and_rolling_window(self):
+        rows=[fill(i,END-10*DAY+i,oid=i%60) for i in range(6500)]
+        store=DurableStore()
+        calls=[]
+        def request(store,payload,*args):
+            lo,hi=payload["startTime"],payload["endTime"]
+            calls.append((lo,hi))
+            return [f for f in rows if lo<=f["time"]<=hi][:2000]
+        with patch("whale_tracking.core.free_request",side_effect=request):
+            a=screen(store,W,END,CFG)
+            self.assertEqual(a["status"],"INDETERMINATE")
+            self.assertEqual(a["reason"],"page_budget_30")
+            self.assertEqual(len(store.rows),3999)
+            cursor=END-10*DAY+3998
+            calls.clear()
+            b=screen(store,W,END+3600000,dict(CFG,max_pages_per_window=6))
+            self.assertEqual(b["status"],"COMPATIBLE")
+            self.assertEqual(b["observed_fills"],6500)
+            self.assertTrue(b["checkpoint_resumed"])
+            self.assertIn(cursor,[lo for lo,hi in calls])
+            self.assertEqual(len(store.rows),6500)
+            self.assertEqual(b["new_fills"],2501)
+            calls.clear()
+            c=screen(store,W,END+3600000,CFG)
+            self.assertEqual(c["status"],"COMPATIBLE")
+            self.assertEqual(c["pages"],0)
+            self.assertEqual(calls,[])
+
+    def test_crash_after_committed_page(self):
+        rows=[fill(i,END-7*DAY+1+i,oid=i%50) for i in range(2500)]
+        store=DurableStore()
+        def request(store,payload,*args):
+            return [f for f in rows if payload["startTime"]<=f["time"]<=payload["endTime"]][:2000]
+        with patch("whale_tracking.core.free_request",side_effect=[rows[:2000],RuntimeError("network interrupted")]):
+            with self.assertRaises(RuntimeError): screen(store,W,END,CFG)
+        self.assertEqual(len(store.rows),2000)
+        with patch("whale_tracking.core.free_request",side_effect=request) as req:
+            r=screen(store,W,END,CFG)
+        self.assertEqual(r["status"],"COMPATIBLE")
+        self.assertEqual(req.call_args_list[0].args[1]["startTime"],rows[1999]["time"])
+        self.assertEqual(r["new_fills"],500)
+        self.assertEqual(len(store.rows),2500)
+
+    def test_same_timestamp_never_marked_complete(self):
+        rows=[fill(i,END-7*DAY,oid=1) for i in range(2000)]
+        store=DurableStore()
+        with patch("whale_tracking.core.free_request",return_value=rows):
+            r=screen(store,W,END,CFG)
+        self.assertEqual(r["reason"],"pagination_boundary_7")
+        self.assertEqual(store.progress["covered"],[])
+        self.assertEqual(len(store.rows),2000)
