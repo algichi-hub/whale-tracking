@@ -11,6 +11,8 @@ BASE = "https://data.hyperdash.com"
 ROUTES = {
     "official_cts": "/v1/accounts/{address}/copy-score",
     "market_catalog": "/v1/markets/catalog",
+    "discipline_open_orders": "/v1/accounts/{address}/open-orders",
+    "discipline_order_history": "/v1/accounts/{address}/orders",
     "discipline_risk": "/v1/accounts/{address}/risk",
     "copytraders": "/v1/traders/groups/copytraders",
     "pnl_calendar": "/v1/accounts/{address}/pnl-calendar",
