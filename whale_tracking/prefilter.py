@@ -20,13 +20,22 @@ def screen(store,wallet,end,cfg,previous=None):
     if not 0<=minimum<=windows["90"]["max_orders"]:
         raise ValueError("Invalid minimum orders")
     cap=cfg.get("max_pages_per_window",6)
-    if not isinstance(cap,int) or cap<1: raise ValueError("Invalid page cap")
+    total_cap=cfg.get("max_pages_per_wallet",12)
+    fill_cap=cfg.get("max_fills_per_wallet",10000)
+    if any(type(x) is not int or x<1 for x in (cap,total_cap,fill_cap)):
+        raise ValueError("Invalid acquisition budget")
     known={}
     start=end-90*DAY
-    for f in store.get("fills_archive:"+wallet) or []:
+    archived=store._fills(wallet,start,end) if hasattr(store,"_fills") else store.get("fills_archive:"+wallet)
+    for f in archived or []:
         if start<=int(f["time"])<=end:
             known[(f["coin"],str(f["tid"]))]=f
-    counts={}; pages=0; complete=True
+    counts={}; pages=0; completed=[]; received=0; reused=len(known)
+    def count_window(d):
+        lower=end-d*DAY
+        return len(identities(f for f in known.values() if lower<=int(f["time"])<=end))
+    def refresh_counts():
+        counts.update({str(d):count_window(d) for d in days})
     # Prior finished sweep can be reused for intervals wholly inside it, but
     # cannot establish true coverage beyond the public API's retention limits.
     audit=(previous or {}).get("fill_audit",{})
@@ -34,7 +43,15 @@ def screen(store,wallet,end,cfg,previous=None):
     upper=end
     def result(status,reason):
         return dict(status=status,reason=reason,counts=counts,pages=pages,
-                    fills=list(known.values()),sweep_finished=complete)
+                    fills=list(known.values()),sweep_finished=len(completed)==len(days),
+                    windows_completed=completed,coverage_verified=False,observed_fills=len(known),
+                    reused_fills=reused,network_fills=received)
+    refresh_counts()
+    for d in days:
+        if counts[str(d)]>windows[str(d)]["max_orders"]:
+            return result("EXCLUDED","max_orders_"+str(d))
+    if len(known)>=fill_cap:
+        return result("INDETERMINATE","fill_budget")
     for d in days:
         lower=end-d*DAY
         limit=windows[str(d)]["max_orders"]
@@ -43,8 +60,8 @@ def screen(store,wallet,end,cfg,previous=None):
         counts[str(d)]=count()
         if counts[str(d)]>limit:
             return result("EXCLUDED","max_orders_"+str(d))
-        # Fetch only portions not already swept; adjacent intervals use an
-        # inclusive shared boundary and deduplicate by market + execution ID.
+        # Fetch only portions not already swept; adjacent stages do not overlap.
+        # Within a saturated page, repeat the last timestamp and deduplicate.
         intervals=[(lower,upper)]
         if reuse:
             a,b=previous["start"],previous["end"]
@@ -55,24 +72,26 @@ def screen(store,wallet,end,cfg,previous=None):
         for lo,hi in intervals:
             cursor=lo
             while cursor<=hi:
-                if used>=cap:
-                    complete=False
+                if used>=cap or pages>=total_cap:
                     return result("INDETERMINATE","page_budget_"+str(d))
                 page=core.free_request(store,{"type":"userFillsByTime","user":wallet,
                     "startTime":cursor,"endTime":hi,"aggregateByTime":False},True)
                 if not isinstance(page,list) or any(not cursor<=int(f["time"])<=hi for f in page):
                     raise ValueError("Unexpected prefilter fills response")
-                used+=1; pages+=1
+                used+=1; pages+=1; received+=len(page)
                 for f in page: known[(f["coin"],str(f["tid"]))]=f
-                counts[str(d)]=count()
-                if counts[str(d)]>limit:
-                    return result("EXCLUDED","max_orders_"+str(d))
+                refresh_counts()
+                for check in days:
+                    if counts[str(check)]>windows[str(check)]["max_orders"]:
+                        return result("EXCLUDED","max_orders_"+str(check))
+                if len(known)>=fill_cap:
+                    return result("INDETERMINATE","fill_budget")
                 if len(page)<2000: break
                 latest=max(int(f["time"]) for f in page)
                 if latest<=cursor:
-                    complete=False
                     return result("INDETERMINATE","pagination_boundary_"+str(d))
                 cursor=latest
+        completed.append(d)
         upper=lower-1
     # Public fills do not certify 90-day coverage. Never label an observed
     # count below the minimum a proven exclusion.
