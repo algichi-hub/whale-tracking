@@ -21,8 +21,7 @@ def screen(store,wallet,end,cfg,previous=None):
         raise ValueError("Invalid minimum orders")
     cap=cfg.get("max_pages_per_window",6)
     total_cap=cfg.get("max_pages_per_wallet",12)
-    fill_cap=cfg.get("max_fills_per_wallet",10000)
-    if any(type(x) is not int or x<1 for x in (cap,total_cap,fill_cap)):
+    if any(type(x) is not int or x<1 for x in (cap,total_cap)):
         raise ValueError("Invalid acquisition budget")
     known={}
     start=end-90*DAY
@@ -42,6 +41,8 @@ def screen(store,wallet,end,cfg,previous=None):
     reuse=bool(previous and audit.get("sweep_finished") and not audit.get("retention_limit_possible"))
     upper=end
     def result(status,reason):
+        if status=="INDETERMINATE" and pages and hasattr(store,"_write_fills"):
+            store.put("fills_archive:"+wallet,list(known.values()))
         return dict(status=status,reason=reason,counts=counts,pages=pages,
                     fills=list(known.values()),sweep_finished=len(completed)==len(days),
                     windows_completed=completed,coverage_verified=False,observed_fills=len(known),
@@ -50,8 +51,6 @@ def screen(store,wallet,end,cfg,previous=None):
     for d in days:
         if counts[str(d)]>windows[str(d)]["max_orders"]:
             return result("EXCLUDED","max_orders_"+str(d))
-    if len(known)>=fill_cap:
-        return result("INDETERMINATE","fill_budget")
     for d in days:
         lower=end-d*DAY
         limit=windows[str(d)]["max_orders"]
@@ -84,8 +83,6 @@ def screen(store,wallet,end,cfg,previous=None):
                 for check in days:
                     if counts[str(check)]>windows[str(check)]["max_orders"]:
                         return result("EXCLUDED","max_orders_"+str(check))
-                if len(known)>=fill_cap:
-                    return result("INDETERMINATE","fill_budget")
                 if len(page)<2000: break
                 latest=max(int(f["time"]) for f in page)
                 if latest<=cursor:
