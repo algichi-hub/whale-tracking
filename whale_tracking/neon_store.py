@@ -154,10 +154,11 @@ class NeonStore:
         import time
         if key.startswith("fills_archive:"):
             return self._fills(key.split(":",1)[1])
-        if key.startswith("wallet:"):
+        if key.startswith(("wallet:","wallet_meta:")):
             w=key.split(":",1)[1]
             row=self.db.execute("SELECT window_start_ms,window_end_ms,metadata FROM whale.wallet_collection WHERE address=%s",(w,)).fetchone()
             if row is None:return None
+            if key.startswith("wallet_meta:"): return dict(row[2],start=row[0],end=row[1])
             return dict(row[2],fills=self._fills(w,row[0],row[1]),historical_position_margins=self.margin_history(w,row[0],row[1]))
         if key.startswith("collect_checkpoint:"):
             w=key.split(":",1)[1]
