@@ -42,9 +42,9 @@ def parse_page(payload,start,end):
 
 def missing_ranges(times,start,end,overlap=2*HOUR):
     """Hourly buckets, not exact clock alignment. Repair internal gaps first."""
-    if start%HOUR or end%HOUR or end<start: raise ValueError("Invalid hourly window")
-    have={t//HOUR*HOUR for t in times if start<=t<=end}
-    missing=[t for t in range(start,end+1,HOUR) if t not in have]
+    if start%HOUR or end%HOUR or end<=start: raise ValueError("Invalid hourly window")
+    have={t//HOUR*HOUR for t in times if start<=t<end}
+    missing=[t for t in range(start,end,HOUR) if t not in have]
     runs=[]
     for t in missing:
         if runs and t==runs[-1][1]+HOUR: runs[-1]=(runs[-1][0],t)
@@ -52,7 +52,7 @@ def missing_ranges(times,start,end,overlap=2*HOUR):
     # Merge overlapping padded windows; avoid re-requesting a fully covered interval.
     out=[]
     for a,b in runs:
-        a=max(start,a-overlap); b=min(end,b+HOUR-1)
+        a=max(start,a-overlap); b=min(end-1,b+HOUR-1)
         if out and a<=out[-1][1]+1: out[-1]=(out[-1][0],max(out[-1][1],b))
         else: out.append((a,b))
     return out
@@ -64,7 +64,7 @@ def load(store,wallet,start,end):
         ORDER BY observed_at""",(wallet,SOURCE,SCOPE,stamp(start),stamp(end)))]
 
 def save(store,wallet,rows):
-    # No replacement of older accepted observations; conflict checked before commit.
+    # Preserve the first accepted observation; never overwrite historical data.
     with store.db.transaction(),store.db.cursor() as cur:
         cur.executemany("""INSERT INTO whale.portfolio_history(address,source,scope,observed_at,equity_usd)
             VALUES (%s,%s,%s,%s,%s) ON CONFLICT(address,source,scope,observed_at) DO NOTHING""",
