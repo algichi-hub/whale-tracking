@@ -1,4 +1,4 @@
-param([switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run)
+param([switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
@@ -9,6 +9,9 @@ try {
     if ($Pilot) { $arguments += '--pilot' }
     if ($ApproveRanking) { $arguments += @('--approve-ranking','--estimated-credits',"$EstimatedCredits") }
     if ($RankingFile) { $arguments += @('--ranking-file',$RankingFile) }
+    foreach ($pair in @(@("MaxOrders7D","--max-orders-7d"),@("MaxOrders30D","--max-orders-30d"),@("MaxOrders60D","--max-orders-60d"),@("MaxOrders90D","--max-orders-90d"),@("MinOrders90D","--min-orders-90d"))) {
+        if ($PSBoundParameters.ContainsKey($pair[0])) { $arguments += @($pair[1], [string]$PSBoundParameters[$pair[0]]) }
+    }
     & $python @arguments
     if ($LASTEXITCODE) { throw 'Snapshot failed' }
 } finally { Pop-Location }
