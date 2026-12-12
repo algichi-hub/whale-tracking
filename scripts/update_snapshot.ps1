@@ -1,9 +1,17 @@
-param([switch]$DisciplinePilot,[ValidateSet('open_orders','order_history','risk')][string]$DisciplineDataset='open_orders',[string]$DisciplineEvidenceFile,[switch]$ImportDisciplineEvidence,[switch]$CtsPilot,[string]$CtsScoreFile,[switch]$ImportCtsScore,[switch]$CatalogPilot,[string]$CatalogMappingFile,[switch]$ImportCatalogMapping,[switch]$LeveragePilot,[switch]$ApproveLeverage,[int]$LeverageCreditsPerPage=0,[int]$LeverageMaxRequests=1,[ValidateSet('updateLeverage','updateIsolatedMargin','portfolio')][string]$LeverageDataset='updateLeverage',[switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
+param([switch]$QuoteEnrichment,[switch]$QuoteOffline,[int]$QuoteBudget=466,[switch]$DisciplinePilot,[ValidateSet('open_orders','order_history','risk')][string]$DisciplineDataset='open_orders',[string]$DisciplineEvidenceFile,[switch]$ImportDisciplineEvidence,[switch]$CtsPilot,[string]$CtsScoreFile,[switch]$ImportCtsScore,[switch]$CatalogPilot,[string]$CatalogMappingFile,[switch]$ImportCatalogMapping,[switch]$LeveragePilot,[switch]$ApproveLeverage,[int]$LeverageCreditsPerPage=0,[int]$LeverageMaxRequests=1,[ValidateSet('updateLeverage','updateIsolatedMargin','portfolio')][string]$LeverageDataset='updateLeverage',[switch]$PnlPilot,[switch]$ApprovePnl,[int]$PnlCreditsPerPage=0,[int]$PnlMaxRequests=1,[switch]$TradesPilot,[switch]$ApproveTrades,[int]$TradesCreditsPerPage=0,[int]$TradesMaxRequests=1,[switch]$EquityPilot,[switch]$ApproveEquity,[int]$EquityCreditsPerPage=0,[int]$EquityMaxRequests=1,[switch]$PlanEnrichment,[int]$MaxRequests=60,[switch]$Pilot,[switch]$ApproveRanking,[int]$EstimatedCredits=0,[string]$RankingFile,[switch]$Run,[int]$MaxOrders7D,[int]$MaxOrders30D,[int]$MaxOrders60D,[int]$MaxOrders90D,[int]$MinOrders90D)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $python = Join-Path (Get-Location) '.venv/Scripts/python.exe'
     if (!(Test-Path $python)) { throw 'Virtual environment missing' }
+    if ($QuoteEnrichment) {
+        $quoteArgs = @('-m','whale_tracking.global_quotes','--budget',"$QuoteBudget")
+        if (!$QuoteOffline) { $quoteArgs += '--quote' }
+        & $python @quoteArgs
+        if ($LASTEXITCODE) { throw 'Quote enrichment failed' }
+        return
+    }
+    if ($QuoteOffline) { throw 'QuoteOffline requires QuoteEnrichment' }
     if ($DisciplinePilot) {
         $disciplineArgs = @('-m','whale_tracking.discipline_pilot','--dataset',$DisciplineDataset)
         if ($DisciplineEvidenceFile) { $disciplineArgs += @('--evidence-file',$DisciplineEvidenceFile) }
