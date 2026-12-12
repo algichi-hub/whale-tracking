@@ -99,7 +99,7 @@ class PaidClient:
                 raise BudgetError("Paid acquisition not authorized or limit reached")
             if type(estimate) is not int or estimate<1:
                 raise BudgetError("Explicit positive credit estimate required")
-            policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash' FOR UPDATE").fetchone()
+            policy=db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or policy[1] is None:
                 raise BudgetError("Paid API disabled")
             unresolved=db.execute("""SELECT EXISTS(SELECT 1 FROM whale.api_requests
