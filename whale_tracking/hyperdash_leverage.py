@@ -95,7 +95,7 @@ def acquire_actions(store,client,wallet,start,end,kind,estimate):
     if target is None: return dict(pages=0,http_requests=0)
     a,b=target; pages=0; initial=client.requests
     for payload in client.pages("l1_actions",wallet,{"action_type":kind,"start_time":a,"end_time":b,"limit":1000},estimate=estimate,ttl_seconds=DAY//1000):
-        rows=parse_actions(payload,a,b)
+        rows=parse_actions(payload,a,b,kind)
         with store.db.transaction(),store.db.cursor() as cur:
             cur.executemany("""INSERT INTO whale.leverage_actions(address,source,event_id,observed_at,action_type,market,asset_id,margin_mode,leverage,margin_delta_raw,accepted,raw)
               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
