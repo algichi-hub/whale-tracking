@@ -66,8 +66,9 @@ def publish(store,rows):
     return True
 def acquire(store,client,estimate):
     # Stage all pages before publication: interrupted scans never mark a partial catalog complete.
+    from .durable_pages import adapter_pages
     items={}; initial=client.requests
-    for payload in client.pages("market_catalog",None,{},estimate=estimate,ttl_seconds=86400):
+    for payload in adapter_pages(store,client,"market_catalog",None,"market_catalog",{}, {},estimate=estimate,ttl_seconds=86400):
         for r in parse(payload):
             k=(r["market"],r["time"])
             if k in items and items[k]!=r: raise ValueError("Conflicting catalog pages")
