@@ -3,7 +3,7 @@ import json
 import os
 import re
 from urllib.request import urlopen
-from .hyperdash_client import transport
+from .hyperdash_client import transport, quote, BudgetError
 
 URL="https://data.hyperdash.com/v1/traders/groups/copytraders?limit=100"
 
@@ -27,7 +27,11 @@ def normalize(payload):
             raise ValueError("Invalid ranking")
     return result
 
-def fetch(approved=False, on_credits=None):
+def fetch(approved=False, on_credits=None, max_credits=None):
     if not approved:
         raise PermissionError("Paid ranking request requires explicit approval")
-    return normalize(transport(URL, opener=urlopen, on_credits=on_credits))
+    if type(max_credits) is not int or max_credits<1:
+        raise BudgetError("Ranking requires an authorized credit ceiling")
+    maximum=quote(URL)
+    if maximum>max_credits: raise BudgetError("Ranking quote exceeds authorized ceiling")
+    return normalize(transport(URL, on_credits=on_credits, max_credits=maximum))
