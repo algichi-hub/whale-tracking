@@ -104,18 +104,20 @@ def risk(evidence):
 def discipline(fills,start,end,min_adds=2,min_growth=1.5):
     """Repeated adverse additions of increasing order size, not proof of martingale."""
     if min_adds<2 or min_growth<=1:raise ValueError("Invalid pattern thresholds")
-    books={};events=[];ambiguous=0
+    books={};events=[];sequences=[];ambiguous=0
     for coin,f in ordered_fills([f for f in fills if int(f["time"])<=end],lambda f:perp(f["coin"])):
         if f is None:books.pop(coin,None);ambiguous+=1;continue
         old=D(f["startPosition"]);q=D(f["sz"])*(1 if f["side"]=="B" else -1);new=old+q;px=D(f["px"]);t=int(f["time"]);oid=f.get("oid")
         b=books.get(coin)
         if old==0 or old*new<0:
-            books[coin]=dict(size=new,entry=px,opening=oid,orders={},sequence=[]) if new else None
+            seq=[];sequences.append(seq)
+            books[coin]=dict(size=new,entry=px,opening=oid,orders={},sequence=seq) if new else None
             continue
         if not b or b["size"]!=old:
             books.pop(coin,None);ambiguous+=1;continue
         if old*q>0:
-            if oid is None:b["sequence"]=[];ambiguous+=1
+            if oid is None:
+                b["sequence"]=[];sequences.append(b["sequence"]);ambiguous+=1
             elif oid!=b["opening"]:
                 if oid not in b["orders"]:
                     rec=dict(coin=coin,time=t,oid=oid,size=abs(q),adverse=(px-b["entry"])*old<0)
@@ -124,10 +126,19 @@ def discipline(fills,start,end,min_adds=2,min_growth=1.5):
                     b["sequence"].append(rec)
                 else:b["orders"][oid]["size"]+=abs(q)
             b["entry"]=(abs(old)*b["entry"]+abs(q)*px)/abs(new)
-        else:b["sequence"]=[]
+        else:
+            b["sequence"]=[];sequences.append(b["sequence"])
         b["size"]=new
         if not new:books.pop(coin,None)
-    # Compare consecutive additions only within same position sequence: attach sequence identity below.
+    patterns=[]
+    for seq in sequences:
+        streak=[]
+        for r in seq:
+            if r["time"]<start or not r["adverse"]:
+                streak=[];continue
+            if streak and r["size"]<streak[-1]["size"]*D(str(min_growth)):streak=[]
+            streak.append(r)
+            if len(streak)==min_adds:patterns.append(dict(coin=r["coin"],first_ms=streak[0]["time"],last_ms=r["time"],orders=min_adds))
     adverse=[r for r in events if r["adverse"]]
     return dict(additions=len(events),adverse_additions=len(adverse),adverse_ratio=len(adverse)/len(events) if events else None,
-        ambiguous_transitions=ambiguous,pattern_status="UNKNOWN",quality="ESTIMATED")
+        ambiguous_transitions=ambiguous,patterns=patterns,pattern_status="PATTERN_OBSERVED" if patterns else "NO_PATTERN_IN_OBSERVED_FILLS" if events else "UNKNOWN",quality="ESTIMATED")
