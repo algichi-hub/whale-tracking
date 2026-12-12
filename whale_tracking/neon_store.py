@@ -166,6 +166,14 @@ class NeonStore:
             if approved and approved[0]:
                 raw["hyperdash_equity_approved"]=True
                 raw["hyperdash_equity"]=load(self,w,row[0]-2*HOUR,row[1])
+            pnl_approved=self.db.execute("""SELECT coalesce((value->'addresses') ? %s,false)
+                FROM whale.pipeline_settings WHERE key='hyperdash_pnl_approved'""",(w,)).fetchone()
+            if pnl_approved and pnl_approved[0]:
+                from .hyperdash_pnl import load as load_pnl,CALENDAR
+                from datetime import timedelta
+                end=stamp(row[1]).date()-timedelta(days=1)
+                raw["hyperdash_pnl_approved"]=True
+                raw["hyperdash_pnl_calendar"]=load_pnl(self,w,CALENDAR,end-timedelta(days=90),end)
             return raw
         if key.startswith("collect_checkpoint:"):
             w=key.split(":",1)[1]
