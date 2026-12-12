@@ -7,7 +7,7 @@ from pathlib import Path
 from .neon_store import NeonStore
 from .hyperdash_ranking import fetch, normalize
 from .core import collect
-from .prefilter import screen
+from .order_prefilter import acquire as screen
 from .market_data import sync
 from .evaluation import evaluate
 from .persist_results import persist_results
@@ -117,7 +117,7 @@ def run_attempt(a,prefilter,cfg,end,recovery):
         def progress(i):
             db.execute("UPDATE whale.pipeline_runs SET details=%s WHERE id=%s",(s.json({"wallets_processed":i,"wallet_count":len(targets),"window_end_ms":end,"validated":False,"prefilter_config":prefilter,"prefilter":decisions}),run))
         for i,w in enumerate(targets,1):
-            previous=s.get("wallet:"+w)
+            previous=s.get("wallet_meta:"+w)
             prepared=None
             if prefilter["enabled"] and not (prefilter["protected_wallets_exempt"] and w in protected):
                 prepared=screen(s,w,end,prefilter,previous)
@@ -132,7 +132,7 @@ def run_attempt(a,prefilter,cfg,end,recovery):
             if not previous or previous["end"]!=end or not previous.get("fill_audit",{}).get("sweep_finished"):
                 collect(s,w,cfg["days"],True,overlap_hours=cfg.get("overlap_hours",24),end_ms=end,prepared=prepared)
             accepted.append(w)
-            current=s.get("wallet:"+w)
+            current=s.get("wallet_meta:"+w)
             if not current or current["end"]!=end:
                 raise RuntimeError("Missing or inconsistent collection window")
             progress(i)
