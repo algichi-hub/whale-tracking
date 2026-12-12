@@ -10,6 +10,8 @@ from .four_contracts import receipt
 from .durable_pages import job_pages,continuation
 from . import hyperdash_equity as eq,hyperdash_trades as tr,hyperdash_pnl as pnl,hyperdash_leverage as lev,hyperdash_cts as cts,market_catalog as cat,discipline as disc
 from .core import address
+from .full_quote_diagnostics import diagnostics,intervals,error_details,HISTORICAL,DEPTHS
+DATASETS=('official_cts','risk','account_portfolio','equity_history','completed_trades','open_orders','order_history','pnl_calendar','l1_updateLeverage','l1_updateIsolatedMargin','market_catalog')
 
 DAY=86400000
 BLOCKED={"pnl90d":"route not verified"}
@@ -100,7 +102,11 @@ def consumed(store):
     return int(store.db.execute("""SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0) FROM whale.api_requests
         WHERE provider='hyperdash' AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')""").fetchone()[0])
 
-def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pages=5):
+def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pages=5,selected=None,depth=90,segment=90,diagnose=False):
+    selected=set(DATASETS if selected is None else selected)
+    if not selected or not selected.issubset(DATASETS):raise ValueError("Invalid dataset selection")
+    if depth not in DEPTHS or segment not in DEPTHS:raise ValueError("Invalid historical depth or segment")
+    if diagnose and execute:raise ValueError("Diagnostics cannot acquire premium data")
     if type(max_pages) is not int or not 1<=max_pages<=20:raise ValueError("Invalid page bound")
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise RuntimeError("Snapshot active")
     row=store.db.execute("SELECT id,details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(snapshot_id,)).fetchone()
@@ -110,8 +116,16 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     used=consumed(store)
     if execute and (not policy or not policy[0] or type(monthly_cap) is not int or monthly_cap<=used or monthly_cap>policy[1]):raise BudgetError("Explicit cumulative monthly ceiling required within Neon policy")
     catalog_exists=store.db.execute("SELECT EXISTS(SELECT 1 FROM whale.market_catalog_runs WHERE source='hyperdash')").fetchone()[0]
+    if diagnose:
+        return dict(snapshot_id=snapshot_id,eligible_count=len(wallets),diagnostics=diagnostics(wallets[0],end) if wallets else [],monthly_used_before=used,monthly_used_after=consumed(store),approved_kpis=False)
     plan=[];quotes={};quote_errors={}
+    requested=[]
     for route,w,dataset,q,multi in specs(wallets,end,not catalog_exists):
+        if dataset not in selected:continue
+        if dataset in HISTORICAL and (depth!=90 or segment!=90):
+            requested.extend((route,w,dataset,params,multi) for params in intervals(dataset,end,depth,segment))
+        else:requested.append((route,w,dataset,q,multi))
+    for route,w,dataset,q,multi in requested:
         url,h=request_spec(route,w,q)
         previous=receipt(store,route,h)
         key=(route,json.dumps(q,sort_keys=True))
@@ -119,10 +133,11 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
         elif execute or quote_only:
             if key not in quotes and key not in quote_errors:
                 try:quotes[key]=quote(url)
-                except (BudgetError,ValueError,URLError,TimeoutError) as exc:quote_errors[key]=str(exc)
+                except (BudgetError,ValueError,URLError,TimeoutError) as exc:quote_errors[key]=error_details(exc)
             cost=quotes.get(key)
         else:cost=None
         plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None,quote_error=quote_errors.get(key)))
+    known_max=sum(x["ceiling"] or 0 for x in plan if not x["replay"] and x["ceiling"] is not None)
     first_max=sum(x["ceiling"] or 0 for x in plan if not x["replay"]) if all(x["ceiling"] is not None for x in plan) else None
     if execute and first_max is None:raise BudgetError("Unverified quote; run FullQuote and inspect errors before acquisition")
     if execute and first_max is not None and used+first_max>monthly_cap:raise BudgetError("First-page quote total exceeds ceiling; no new calls")
@@ -159,7 +174,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
                 output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
             print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
     return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
-        monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,plan=plan,results=output,approved_kpis=False,
+        selected_datasets=sorted(selected),depth_days=depth,segment_days=segment,known_first_page_new_max=known_max,unquoted_count=sum(x["ceiling"] is None for x in plan),monthly_used_before=used,monthly_used_after=consumed(store),monthly_cap=policy[1] if policy else None,plan=plan,results=output,approved_kpis=False,
         complete=False,note="First-page cost only; coverage and blocked datasets remain uncertified. Live snapshots reuse exact retained receipts, not guaranteed fresh. Order evidence remains unapproved; history is capped, not full 90 days.")
 
 def main():
@@ -169,6 +184,10 @@ def main():
     p.add_argument("--execute",action="store_true")
     p.add_argument("--monthly-cap",type=int)
     p.add_argument("--max-pages",type=int,default=5)
+    p.add_argument("--datasets",nargs="+",choices=DATASETS)
+    p.add_argument("--depth",type=int,choices=DEPTHS,default=90)
+    p.add_argument("--segment",type=int,choices=DEPTHS,default=90)
+    p.add_argument("--diagnose",action="store_true")
     a=p.parse_args()
     if a.execute and not a.snapshot_id:p.error("Explicit strict snapshot ID required for execution")
     s=NeonStore()
@@ -178,6 +197,6 @@ def main():
             row=s.db.execute("SELECT id FROM whale.pipeline_runs WHERE mode='snapshot' AND status='completed' ORDER BY id DESC LIMIT 1").fetchone()
             if not row:raise ValueError("No completed snapshot")
             sid=row[0]
-        print(json.dumps(run(s,sid,a.execute,a.monthly_cap,a.quote,a.max_pages),indent=2,default=str))
+        print(json.dumps(run(s,sid,a.execute,a.monthly_cap,a.quote,a.max_pages,a.datasets,a.depth,a.segment,a.diagnose),indent=2,default=str))
     finally:s.close()
 if __name__=="__main__":main()
