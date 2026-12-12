@@ -11,6 +11,8 @@ from .prefilter import screen
 from .market_data import sync
 from .evaluation import evaluate
 from .persist_results import persist_results
+from .resilience import retry, policy
+import sys
 
 def config(name):
     return json.loads(Path("config",name+".json").read_text(encoding="utf-8"))
@@ -70,15 +72,23 @@ def main(argv=None):
     if not a.allow_network:
         p.error("Explicit --allow-network required for acquisition")
     cfg=config("screening")
-    s=NeonStore(network=cfg.get("network"))
+    recovery=policy(cfg.get("database_resilience"))
+    end=int(time.time()//3600*3600000)
+    # Paid ranking operations are not automatically replayed on uncertain outcomes.
+    return retry(lambda: run_attempt(a,prefilter,cfg,end,recovery),recovery,allow=not a.approve_ranking)
+
+def run_attempt(a,prefilter,cfg,end,recovery):
+    s=NeonStore(network=cfg.get("network"),resilience=recovery)
     run=None
+    locked=False
     try:
         db=s.db
         if not db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:
             raise RuntimeError("Another snapshot worker is active")
+        locked=True
         if not db.execute("SELECT EXISTS(SELECT 1 FROM whale.schema_migrations WHERE version='010_outcome_settlements')").fetchone()[0]:
             raise RuntimeError("Migration 010 required")
-        analytics=NeonStore(os.environ["WHALE_ANALYTICS_DATABASE_URL"])
+        analytics=NeonStore(os.environ["WHALE_ANALYTICS_DATABASE_URL"],resilience=recovery)
         try:
             if analytics.db.execute("SELECT current_user").fetchone()[0]!="whale_analytics":
                 raise RuntimeError("Incorrect analytics role")
@@ -86,6 +96,8 @@ def main(argv=None):
             analytics.close()
         if db.execute("SELECT current_user").fetchone()[0]!="whale_importer":
             raise RuntimeError("Incorrect importer role")
+        # The session lock proves no other compliant worker is active.
+        db.execute("""UPDATE whale.pipeline_runs SET status='failed',finished_at=now(),details=coalesce(details,'{}'::jsonb)||jsonb_build_object('failure_reason','abandoned_session') WHERE status='running' AND mode IN ('pilot','snapshot')""")
         run=db.execute("INSERT INTO whale.pipeline_runs(mode) VALUES (%s) RETURNING id",("pilot" if a.pilot else "snapshot",)).fetchone()[0]
         ensure_ranking(s,a)
         targets=[r[0] for r in db.execute("""
@@ -100,7 +112,6 @@ def main(argv=None):
             targets=targets[:max(10,protected_count)]
         if len(targets)<(10 if a.pilot else 100):
             raise RuntimeError("Incomplete target universe")
-        end=int(time.time()//3600*3600000)
         protected={r[0] for r in db.execute("SELECT address FROM whale.active_wallets WHERE protected")}
         accepted=[]; decisions={}
         def progress(i):
@@ -136,12 +147,24 @@ def main(argv=None):
         report=evaluate(s,config("evaluation"),"copytrade",config("classification"),accepted)
         if len(report["wallets"])!=len(accepted) or any(r["status"]=="NO_DATA" for r in report["wallets"]):
             raise RuntimeError("Incomplete evaluation")
-        persist_results(report)
-        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":len(accepted),"window_end_ms":end,"prefilter":decisions,"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
+        db.execute("SELECT 1").fetchone()
+        persist_results(report,resilience=recovery)
+        db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":len(accepted),"window_end_ms":end,"prefilter_config":prefilter,"prefilter":decisions,"pilot":a.pilot,"note":"Coverage not certified; purge prohibited"}),run))
         print("Snapshot evaluation saved",run)
-    except BaseException:
-        if run is not None:
-            s.db.execute("UPDATE whale.pipeline_runs SET status='failed',finished_at=now() WHERE id=%s",(run,))
+    except BaseException as exc:
+        if run is not None and locked:
+            try:
+                s.db.execute("UPDATE whale.pipeline_runs SET status='failed',finished_at=now(),details=coalesce(details,'{}'::jsonb)||jsonb_build_object('failure_reason',%s::text) WHERE id=%s AND status='running'",(type(exc).__name__,run))
+            except Exception:
+                try:
+                    s.close()
+                    recovery_store=NeonStore(network=cfg.get("network"),resilience=recovery)
+                    try:
+                        if recovery_store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:
+                            recovery_store.db.execute("UPDATE whale.pipeline_runs SET status='failed',finished_at=now(),details=coalesce(details,'{}'::jsonb)||jsonb_build_object('failure_reason',%s::text) WHERE id=%s AND status='running'",(type(exc).__name__,run))
+                    finally: recovery_store.close()
+                except Exception:
+                    print("Failure status could not be recorded; next locked attempt will reconcile it",file=sys.stderr)
         raise
     finally:
         s.close()
