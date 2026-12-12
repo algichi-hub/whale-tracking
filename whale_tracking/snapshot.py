@@ -145,7 +145,7 @@ def run_attempt(a,prefilter,cfg,end,recovery):
             progress(i)
             print(f"{i}/{len(targets)} {w}",flush=True)
         if not accepted:
-            db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now() WHERE id=%s",(run,))
+            db.execute("UPDATE whale.pipeline_runs SET status='completed',finished_at=now(),details=%s WHERE id=%s",(s.json({"validated":False,"wallet_count":len(targets),"accepted_count":0,"window_end_ms":end,"prefilter_config":prefilter,"prefilter":decisions,"strict_prefilter":getattr(a,"strict_prefilter",False),"pilot":a.pilot}),run))
             print("No eligible wallets",run)
             return
         market=sync(s,120,True,now=end)
