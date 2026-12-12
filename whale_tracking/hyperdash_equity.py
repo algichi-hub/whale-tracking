@@ -71,11 +71,17 @@ def save(store,wallet,rows):
             [(wallet,SOURCE,SCOPE,stamp(t),v) for t,v in rows])
 
 def acquire(store,client,wallet,start,end,estimate,*,max_ranges=1):
+    from .durable_pages import adapter_pages,pending_query
     before=load(store,wallet,start,end)
     ranges=missing_ranges([t for t,v in before],start,end)
+    from .hyperdash_client import PaidClient
+    if isinstance(client,PaidClient):
+        pending=store.db.execute("""SELECT initial_query FROM whale.enrichment_jobs j WHERE address=%s AND endpoint=\'equity_history\' AND NOT EXISTS (SELECT 1 FROM whale.enrichment_job_events e WHERE e.job_id=j.job_id AND e.event_key=\'terminal\') ORDER BY created_at""",(wallet,)).fetchall()
+        pinned=[(q["start_time"],q["end_time"]) for (q,) in pending if start<=q["start_time"]<=q["end_time"]<end]
+        if pinned:ranges=pinned
     calls=0
     for a,b in ranges[:max_ranges]:
-        pages=client.pages("equity_history",wallet,{"start_time":a,"end_time":b,"limit":2500},
+        pages=adapter_pages(store,client,"equity_history",wallet,"equity_history",{"start":a,"end":b},{"start_time":a,"end_time":b,"limit":2500},
                            estimate=estimate,ttl_seconds=7*DAY//1000)
         # Each validated page persists before advancing. Cache retains raw pages.
         for payload in pages:
