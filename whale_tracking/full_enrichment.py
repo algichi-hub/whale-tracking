@@ -2,6 +2,7 @@
 No KPI approval, no purge, no ranking refresh. Raw unverified schemas remain blocked.
 """
 import argparse,json
+from urllib.error import URLError
 from datetime import datetime,timezone,timedelta
 from .neon_store import NeonStore
 from .hyperdash_client import PaidClient,request_spec,quote,BudgetError,Incomplete
@@ -109,18 +110,21 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     used=consumed(store)
     if execute and (not policy or not policy[0] or type(monthly_cap) is not int or monthly_cap<=used or monthly_cap>policy[1]):raise BudgetError("Explicit cumulative monthly ceiling required within Neon policy")
     catalog_exists=store.db.execute("SELECT EXISTS(SELECT 1 FROM whale.market_catalog_runs WHERE source='hyperdash')").fetchone()[0]
-    plan=[];quotes={}
+    plan=[];quotes={};quote_errors={}
     for route,w,dataset,q,multi in specs(wallets,end,not catalog_exists):
         url,h=request_spec(route,w,q)
         previous=receipt(store,route,h)
         key=(route,json.dumps(q,sort_keys=True))
         if previous:cost=int(previous[4])
         elif execute or quote_only:
-            if key not in quotes:quotes[key]=quote(url)
-            cost=quotes[key]
+            if key not in quotes and key not in quote_errors:
+                try:quotes[key]=quote(url)
+                except (BudgetError,ValueError,URLError,TimeoutError) as exc:quote_errors[key]=str(exc)
+            cost=quotes.get(key)
         else:cost=None
-        plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None))
+        plan.append(dict(route=route,address=w,dataset=dataset,params=q,multi=multi,hash=h,ceiling=cost,replay=previous is not None,quote_error=quote_errors.get(key)))
     first_max=sum(x["ceiling"] or 0 for x in plan if not x["replay"]) if all(x["ceiling"] is not None for x in plan) else None
+    if execute and first_max is None:raise BudgetError("Unverified quote; run FullQuote and inspect errors before acquisition")
     if execute and first_max is not None and used+first_max>monthly_cap:raise BudgetError("First-page quote total exceeds ceiling; no new calls")
     output=[];failed_datasets=set()
     def guarded_quote(url):
