@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import re
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, parse_qsl
 from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
 
 BASE = "https://data.hyperdash.com"
@@ -39,21 +39,33 @@ def request_spec(endpoint, address=None, params=None):
     return url, hashlib.sha256(url.encode()).hexdigest()
 
 def quote_url(url):
-    # Quote the exact path and query, including cursor and limits.
-    if not url.startswith(BASE+"/v1/") or urlsplit(url).fragment:
+    parsed=urlsplit(url)
+    if not url.startswith(BASE+"/v1/") or parsed.fragment:
         raise ValueError("Untrusted API URL")
-    target=url[len(BASE):]
-    return BASE+"/v1/quote?"+urlencode({"method":"GET","path":target})
+    matches=[p for p in ROUTES.values() if re.fullmatch(re.escape(p).replace(re.escape("{address}"),r"0x[0-9a-fA-F]{40}"),parsed.path)]
+    if len(matches)!=1: raise BudgetError("Unknown catalog route")
+    params=parse_qsl(parsed.query,keep_blank_values=True,strict_parsing=True)
+    if len({k for k,v in params})!=len(params) or any(k in ("route","method","path") for k,v in params):
+        raise BudgetError("Ambiguous quote parameters")
+    return BASE+"/v1/quote?"+urlencode([("route","GET "+matches[0]),*params])
 
 def quote(url, *, opener=None):
-    """Fail closed if the provider does not return a usable maximum."""
-    payload=transport(quote_url(url),opener=opener,max_credits=0)
+    """Quote catalog route and forward actual query parameters; fail closed."""
+    target=quote_url(url)
+    expected=dict(parse_qsl(urlsplit(target).query))
+    payload=transport(target,opener=opener,max_credits=0)
     if not isinstance(payload,dict): raise BudgetError("Invalid quote response")
     data=payload.get("data",payload)
-    if not isinstance(data,dict): raise BudgetError("Invalid quote response")
+    if not isinstance(data,dict) or data.get("route")!=expected["route"]:
+        raise BudgetError("Quote route mismatch")
+    if type(data.get("price_version")) is not int or data["price_version"]!=1:
+        raise BudgetError("Unverified price version")
     maximum=data.get("max_credits")
-    if type(maximum) is not int or maximum<0:
-        raise BudgetError("Quote lacks valid max_credits; verify provider contract")
+    if isinstance(maximum,str) and re.fullmatch(r"[0-9]+",maximum):
+        maximum=int(maximum)
+    if type(maximum) is not int or maximum<0: raise BudgetError("Invalid max_credits")
+    if "limit" in expected and (not expected["limit"].isdigit() or data.get("limit")!=int(expected["limit"])):
+        raise BudgetError("Quote limit mismatch")
     return maximum
 
 def transport(url, *, opener=None, on_credits=None, max_credits=None):
