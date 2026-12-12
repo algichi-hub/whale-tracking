@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "default_scope": "favorites",
+  "historical_days": 90,
+  "max_requests_per_run": 60,
+  "max_pages_per_endpoint": 5,
+  "automatic_paid_retries": false,
+  "stop_on_unknown_cost": true,
+  "estimates": {
+    "equity_history": null,
+    "completed_trades": null,
+    "l1_actions": null
+  },
+  "endpoints": [
+    "equity_history",
+    "completed_trades",
+    "l1_actions"
+  ]
+}
