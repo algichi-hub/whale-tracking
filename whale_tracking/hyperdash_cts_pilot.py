@@ -1,7 +1,7 @@
 """Read-only Maria CTS pilot; optional local import only, no premium HTTP route assumed."""
-import argparse,json
+import argparse,json,os
 from pathlib import Path
-from .neon_store import NeonStore
+from .neon_store import NeonStore,connect_verified
 from .hyperdash_equity import MARIA
 from .hyperdash_cts import parse,save,latest,compare
 def main(argv=None):
@@ -14,7 +14,12 @@ def main(argv=None):
     try:
         if not s.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise RuntimeError("Snapshot active")
         if not s.db.execute("SELECT to_regclass('whale.official_copy_scores') IS NOT NULL").fetchone()[0]:raise RuntimeError("Migration 013 required")
-        row=s.db.execute("""SELECT w.alias,e.window_end_ms,e.model_version,e.result->'legacy'->'copy_trade_score'
+        dsn=os.environ.get("WHALE_ANALYTICS_DATABASE_URL") or os.environ.get("DATABASE_ANALYTICS_URL")
+        if not dsn:raise RuntimeError("WHALE_ANALYTICS_DATABASE_URL is required")
+        with connect_verified(dsn,autocommit=True) as analytics:
+            if analytics.execute("SELECT current_user").fetchone()[0] not in ("whale_analytics","whale_reader"):
+                raise RuntimeError("Expected analytics or reader role")
+            row=analytics.execute("""SELECT w.alias,e.window_end_ms,e.model_version,e.result->'legacy'->'copy_trade_score'
             FROM whale.evaluation_results e JOIN whale.wallets w USING(wallet_id)
             WHERE w.address=%s AND e.window_days=90 AND e.scope='native' AND e.profile='copytrade'
             ORDER BY e.window_end_ms DESC,e.evaluated_at DESC LIMIT 1""",(MARIA,)).fetchone()
