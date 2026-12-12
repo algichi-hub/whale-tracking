@@ -14,7 +14,7 @@ SPECS={
 }
 def persist(store,name,payload,write):
     if name=="account_portfolio":
-        rows=lev.parse_positions(payload)
+        rows=lev.parse_positions(payload,MARIA)
         with store.db.transaction():
             for r in rows:
                 old=store.db.execute("""SELECT signed_size,margin_mode,leverage,margin_usd,notional_usd FROM whale.position_leverage_observations
