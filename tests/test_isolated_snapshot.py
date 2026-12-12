@@ -44,15 +44,20 @@ class IsolatedSnapshotTests(unittest.TestCase):
         with patch.dict(os.environ,{"WHALE_DATABASE_URL":importer,"WHALE_ANALYTICS_DATABASE_URL":analytics}), patch("whale_tracking.core.free_request",side_effect=free), patch("whale_tracking.market_data.request",side_effect=candles), patch("whale_tracking.snapshot.fetch",side_effect=AssertionError("Paid call forbidden")), patch("whale_tracking.snapshot.time.time",return_value=end/1000):
             import whale_tracking.snapshot as worker
             original=worker.collect
+            original_config=worker.config
             calls=[]
             def interrupted(*args,**kwargs):
                 if calls: raise RuntimeError("synthetic interruption")
                 calls.append(args[1])
                 return original(*args,**kwargs)
-            with patch.object(worker,"collect",side_effect=interrupted):
+            # This fixture has two orders per wallet; exercise the original full pipeline
+            # independently of the frequency policy (covered in test_prefilter).
+            def fixture_config(name):
+                return {"enabled":False} if name=="prefilter" else original_config(name)
+            with patch.object(worker,"config",side_effect=fixture_config), patch.object(worker,"collect",side_effect=interrupted):
                 with self.assertRaisesRegex(RuntimeError,"synthetic interruption"):
                     main(["--allow-network","--pilot"])
-            with patch.object(worker,"collect",wraps=original) as resumed:
+            with patch.object(worker,"config",side_effect=fixture_config), patch.object(worker,"collect",wraps=original) as resumed:
                 main(["--allow-network","--pilot"])
                 self.assertNotIn(calls[0],[c.args[1] for c in resumed.call_args_list])
             s=NeonStore(importer)
