@@ -81,18 +81,21 @@ def evaluate_window(rows,start,end):
         method="daily chain-linked returns; flows treated at end of interval; not intraday drawdown")
     return result
 def acquire(store,client,wallet,scope,start,end,estimate):
+    from .durable_pages import adapter_pages,pending_query
     before=load(store,wallet,scope,start,end)
     gaps=missing(before,start,end)
-    if not gaps: return dict(new_days=0,complete=True,http_requests=0,revisions=0)
+    target={"start":start.isoformat(),"end":end.isoformat()}
+    pinned=pending_query(store,client,"pnl_calendar",wallet,scope,target) if scope==CALENDAR else None
+    if not gaps and not pinned: return dict(new_days=0,complete=True,http_requests=0,revisions=0)
     if scope!=CALENDAR: raise ValueError("Perp PnL HTTP route pending provider verification")
     endpoint="pnl_calendar"
-    params={"from":min(gaps).isoformat(),"to":max(gaps).isoformat()} if scope==CALENDAR else {}
+    params=pinned or {"from":min(gaps).isoformat(),"to":max(gaps).isoformat()}
     initial=client.requests; revisions=0; pages=0
     known={r["day"]:r for r in before}
-    for payload in client.pages(endpoint,wallet,params,estimate=estimate,ttl_seconds=86400):
+    for payload in adapter_pages(store,client,endpoint,wallet,scope,target,params,estimate=estimate,ttl_seconds=86400):
         # Rolling perp endpoint may contain dates outside the requested window.
-        lo=min(gaps) if scope==CALENDAR else start-timedelta(days=90)
-        hi=max(gaps) if scope==CALENDAR else end+timedelta(days=2)
+        lo=date.fromisoformat(params["from"])
+        hi=date.fromisoformat(params["to"])
         parsed=parse(payload,scope,lo,hi)
         selected=[r for r in parsed if start<=r["day"]<=end]
         for r in selected:
