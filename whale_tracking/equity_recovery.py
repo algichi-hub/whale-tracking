@@ -79,13 +79,13 @@ def retained(store,wallet,start,end):
         cursor=continuation(payload)
         query=params.get("query",{}) if isinstance(params,dict) else {}
         exact_range=query.get("start_time")==lo and query.get("end_time")==hi and "cursor" not in query
-        evidence.append(dict(id=rid,rows=len(parsed),terminal=cursor is None,start_time=lo,end_time=hi,exact_range=exact_range,credits_actual=actual,credits_estimated=ceiling,savings=ceiling-actual,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
+        evidence.append(dict(id=rid,rows=len(parsed),terminal=cursor is None,start_time=lo,end_time=hi,exact_range=exact_range,last_ms=parsed[-1][0] if parsed else None,credits_actual=actual,credits_estimated=ceiling,savings=ceiling-actual,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
     return sorted(rows.items()),evidence
 
-def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,wallets=None,batch_size=1,dataset_cap=None):
+def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,wallets=None,batch_size=1,dataset_cap=None,validate_only=False):
     from .full_enrichment import eligible,consumed
     if type(depth) is not int or not 1<=depth<=90:raise ValueError("Invalid depth")
-    if execute and quote_only:raise ValueError("Separate quote and execution")
+    if sum(map(bool,(execute,quote_only,validate_only)))>1:raise ValueError("Separate quote, validation and execution")
     schema_preflight(store)
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
@@ -98,6 +98,14 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
         raise BudgetError("Explicit dataset and batch recovery ceilings required")
     # Quote entire batch before any paid request; single lock covers all wallets.
     reports=[recover_wallet(store,sid,w,end,start,quote_only=quote_only or execute) for w in chosen]
+    if validate_only:
+        if any(not r["audit"]["acquisition_exhausted"] for r in reports):raise BudgetError("Recovery evidence incomplete; no pilot attestation")
+        for w,r in zip(chosen,reports):
+            rows,evidence=retained(store,w,start,end)
+            known=dict(eq.load(store,w,start,end))
+            if any(t not in known or known[t]!=v for t,v in rows):raise ValueError("Retained observations not normalized")
+            r["pilot_attested"]=attest_recovery(store,sid,w,start,end,r["audit"],evidence)
+            if not r["pilot_attested"]:raise BudgetError("Original pilot identity not found")
     if execute:
         policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
         if not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1]:
@@ -225,7 +233,10 @@ def classify_audit(report,evidence,start,end):
     # coverage of its suffix. Hourly boundary tolerance is NOT source certification.
     last=report["last_ms"]
     suffix_ok=last is not None and (end-last<=2*HOUR) and any(x["terminal"] and x["exact_range"] and x["end_time"]>=end for x in evidence)
-    exhausted=bool(report["samples"] and not pending and suffix_ok)
+    # Every nonterminal exact-range page must have its remaining suffix covered.
+    unfinished=[x for x in evidence if not x["terminal"] and x["exact_range"]]
+    chains_ok=all(x.get("last_ms") is not None and not subtract_ranges(x["last_ms"]+1,x["end_time"],terminal) for x in unfinished if x.get("last_ms")!=x["end_time"])
+    exhausted=bool(report["samples"] and not pending and suffix_ok and chains_ok)
     return dict(report,pending_ranges=pending,documented_gaps=documented,acquisition_exhausted=exhausted,
                 status=("COMPLETE_WITH_GAPS" if report["ranges"] else "UNVERIFIED") if exhausted else ("GAPS_DETECTED" if pending else "UNVERIFIED"))
 
@@ -235,7 +246,7 @@ def attest_recovery(store,sid,wallet,start,end,report,evidence):
     q={"start_time":start,"end_time":end,"limit":(end-start+1)//HOUR}
     _,h=request_spec("equity_history",wallet,q)
     original=receipt(store,"equity_history",h)
-    if original is None or not any(x["id"]==original[0] for x in evidence):return False
-    record(store,sid,dict(dataset="equity_history",hash=h),"pilot",dict(status="RECOVERY_PARSED",contract_version="1",
+    if original is None or not any(x["id"]==original[0] and x["exact_range"] and x["rows"]>0 for x in evidence):return False
+    record(store,sid,dict(dataset="equity_history",hash=h),"pilot",dict(status="RECOVERY_PARSED",contract_version="2",address=wallet,acquisition_exhausted=True,
         coverage_status=report["status"],receipt_ids=[x["id"] for x in evidence],approved=False,coverage_verified=False))
     return True

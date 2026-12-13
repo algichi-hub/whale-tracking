@@ -42,7 +42,9 @@ def record(store,sid,x,kind,details):
 def pilot_ok(store,sid,x):
     return bool(store.db.execute("""SELECT EXISTS(SELECT 1 FROM whale.full_enrichment_checks
         WHERE snapshot_id=%s AND dataset=%s AND request_hash=%s AND check_kind='pilot'
-        AND details->>'status'='PARSED' AND details->>'contract_version'='1')""",(sid,x["dataset"],x["hash"])).fetchone()[0])
+        AND ((details->>'status'='PARSED' AND details->>'contract_version'='1') OR
+        (dataset='equity_history' AND details->>'status'='RECOVERY_PARSED' AND details->>'contract_version'='2'
+         AND details->>'acquisition_exhausted'='true' AND details->>'address'=%s)))""",(sid,x["dataset"],x["hash"],x.get("address"))).fetchone()[0])
 def pilot_candidates(plan):
     # One deterministic admitted wallet per dataset, all its requested segments.
     chosen={}

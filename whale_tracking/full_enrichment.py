@@ -146,6 +146,8 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     all_plan=plan
     candidates=pilot_candidates(plan)
     if execute:
+        if not pilot and "equity_history" in selected:
+            raise BudgetError("Equity bulk requires incremental acquisition workflow; use recovery validation only")
         if pilot:plan=candidates
         else:
             missing=[x["dataset"] for x in candidates if not pilot_ok(store,snapshot_id,x)]
@@ -206,6 +208,7 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--snapshot-id",type=int)
+    p.add_argument("--validate-recovery",action="store_true")
     p.add_argument("--recover-equity",action="store_true",help="Audit or recover one admitted wallet from retained receipts")
     p.add_argument("--recovery-cap",type=int,default=0)
     p.add_argument("--recovery-wallets",nargs="+")
@@ -232,7 +235,7 @@ def main():
             sid=row[0]
         if a.recover_equity:
             from .equity_recovery import recover
-            result=recover(s,sid,depth=a.depth,quote_only=a.quote,execute=a.execute,monthly_cap=a.monthly_cap,recovery_cap=a.recovery_cap,wallets=a.recovery_wallets,batch_size=a.recovery_batch_size,dataset_cap=a.dataset_cap)
+            result=recover(s,sid,depth=a.depth,quote_only=a.quote,execute=a.execute,monthly_cap=a.monthly_cap,recovery_cap=a.recovery_cap,wallets=a.recovery_wallets,batch_size=a.recovery_batch_size,dataset_cap=a.dataset_cap,validate_only=a.validate_recovery)
             print(json.dumps(result,indent=2,default=str))
             return
         if a.execute or a.quote or a.diagnose:
