@@ -13,7 +13,12 @@ def ledger(i,p):return (i,"success",p,15,440)
 class PnlBatchTests(unittest.TestCase):
     def test_depth_and_baseline(self):
         w=window(1797105600000,88,1797146500000)
-        self.assertEqual(w["query"]["from"],"2026-09-15")
+        self.assertEqual(w["query"]["from"],"2026-09-14")
+        self.assertEqual(w["query"]["to"],"2026-12-11")
+        self.assertEqual(w["outside_access"],["2026-09-14"])
+        safe=window(1797105600000,87,1797146500000)
+        self.assertEqual(safe["query"]["from"],"2026-09-15")
+        self.assertTrue(safe["baseline_accessible"])
         self.assertEqual(w["maximum_admissible_depth"],87)
         self.assertFalse(w["baseline_accessible"])
     def test_terminal_gap(self):
