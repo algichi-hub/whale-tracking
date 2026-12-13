@@ -77,6 +77,35 @@ def compare(a,p,max_skew_ms=60000):
         portfolio_margin_above_equity=p["margin_to_equity"] is not None and p["margin_to_equity"]>1,
         risk_dex_counts=a["dex_counts"],portfolio_dex_counts={k:v["positions"] for k,v in p["dex_exposure"].items()},
         approved=False)
+def validate_retained_pilot(store,sid,admitted,end,now):
+    """Empty primary pilot plus independently validated nonempty admitted receipt.
+    No network; no change to global pilot policy or financial approval.
+    """
+    primary=admitted[0]
+    _,h=request_spec(DS,primary,Q)
+    x=dict(dataset="risk",hash=h,address=primary)
+    if pilot_ok(store,sid,x):return True
+    empty=store.db.execute("""SELECT EXISTS(SELECT 1 FROM whale.full_enrichment_checks
+        WHERE snapshot_id=%s AND dataset='risk' AND request_hash=%s AND check_kind='pilot'
+        AND details->>'status'='EMPTY_UNCERTIFIED' AND details->>'contract_version'='1')""",(sid,h)).fetchone()[0]
+    if not empty:return False
+    r=receipt(store,DS,h)
+    if r is None:return False
+    a=inspect(r[2],primary,end,now)
+    if a["status"]!="NO_RISK_ROWS_RETURNED" or a["raw_rows"] or not a["identity_verified"] or a["observed_ms"] is None or a["issues"]:return False
+    for w in admitted[1:]:
+        _,other=request_spec(DS,w,Q)
+        prior=receipt(store,DS,other)
+        if prior is None:continue
+        try:b=inspect(prior[2],w,end,now)
+        except (ValueError,TypeError,KeyError,AttributeError,Incomplete):continue
+        if b["status"]!="PARSED" or not b["identity_verified"] or b["observed_ms"] is None or not b["valid_rows"] or b["issues"] or b["row_reconciliation"]:continue
+        record(store,sid,x,"pilot",dict(status="RISK_RETAINED_VALIDATED",contract_version="2",
+            address=primary,empty_receipt_id=r[0],validation_address=w,validation_receipt_id=prior[0],
+            validation_request_hash=other,valid_rows=b["valid_rows"],approved=False,coverage_verified=False))
+        return True
+    return False
+
 def dataset_used(store):
     return int(store.db.execute("""SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0)
         FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='discipline_risk'
@@ -100,7 +129,7 @@ def batch(store,sid,*,execute=False,quote_only=False,reprocess=False,monthly_cap
             policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or type(monthly_cap) is not int or not used<=monthly_cap<=policy[1] or type(dataset_cap) is not int or dataset_cap<ds or type(batch_cap) is not int or batch_cap<=0:raise BudgetError("Explicit risk ceilings required")
             _,h=request_spec(DS,admitted[0],Q)
-            if not pilot_ok(store,sid,dict(dataset="risk",hash=h,address=admitted[0])):raise BudgetError("Validated risk pilot required")
+            if not validate_retained_pilot(store,sid,admitted,end,int(time.time()*1000)):raise BudgetError("Validated risk pilot required; empty pilot needs nonempty admitted retained evidence")
         def allowed(cap):budget_check(consumed(store),dataset_used(store),used,cap,monthly_cap,dataset_cap,batch_cap)
         def replay(w,r,write):
             a=inspect(r[2],w,end,int(time.time()*1000),max_age_seconds*1000)
