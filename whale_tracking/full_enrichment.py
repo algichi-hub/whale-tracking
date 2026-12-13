@@ -209,6 +209,9 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--snapshot-id",type=int)
     p.add_argument("--reprocess-equity",action="store_true",help="Normalize retained equity receipts only; no network")
+    p.add_argument("--trades-batch",action="store_true")
+    p.add_argument("--reprocess-trades",action="store_true")
+    p.add_argument("--allow-trade-split",action="store_true")
     p.add_argument("--equity-batch",action="store_true")
     p.add_argument("--validate-recovery",action="store_true")
     p.add_argument("--recover-equity",action="store_true",help="Audit or recover one admitted wallet from retained receipts")
@@ -235,6 +238,11 @@ def main():
             row=s.db.execute("SELECT id FROM whale.pipeline_runs WHERE mode='snapshot' AND status='completed' ORDER BY id DESC LIMIT 1").fetchone()
             if not row:raise ValueError("No completed snapshot")
             sid=row[0]
+        if a.trades_batch or a.reprocess_trades:
+            if a.equity_batch or a.reprocess_equity or a.recover_equity or a.pilot_validation or a.diagnose or (a.datasets and a.datasets!=["completed_trades"]):p.error("Separate trades batch mode required")
+            from .trades_batch import batch,compact
+            result=batch(s,sid,depth=a.depth,execute=a.execute,quote_only=a.quote,reprocess=a.reprocess_trades,monthly_cap=a.monthly_cap,dataset_cap=a.dataset_cap,batch_cap=a.recovery_cap,batch_size=a.recovery_batch_size,wallets=a.recovery_wallets,max_pages=a.max_pages,allow_split=a.allow_trade_split)
+            print(json.dumps(result if a.verbose_plan else compact(result),indent=2,default=str));return
         if a.reprocess_equity or a.equity_batch or (a.datasets==["equity_history"] and not a.recover_equity and not a.pilot_validation and not a.diagnose):
             if a.recover_equity or a.validate_recovery or a.pilot_validation or a.diagnose or (a.datasets and a.datasets!=["equity_history"]):p.error("Equity batch requires separate dataset mode")
             from .equity_batch import batch,compact
