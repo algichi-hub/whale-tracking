@@ -236,8 +236,9 @@ def main():
             sid=row[0]
         if a.equity_batch or (a.datasets==["equity_history"] and not a.recover_equity and not a.pilot_validation and not a.diagnose):
             if a.recover_equity or a.validate_recovery or a.pilot_validation or a.diagnose or (a.datasets and a.datasets!=["equity_history"]):p.error("Equity batch requires separate dataset mode")
-            from .equity_batch import batch
+            from .equity_batch import batch,compact
             result=batch(s,sid,depth=a.depth,segment=a.segment,execute=a.execute,quote_only=a.quote,monthly_cap=a.monthly_cap,dataset_cap=a.dataset_cap,batch_cap=a.recovery_cap,batch_size=a.recovery_batch_size,wallets=a.recovery_wallets,max_pages=a.max_pages)
+            if not a.verbose_plan:result=compact(result)
             print(json.dumps(result,indent=2,default=str))
             return
         if a.recover_equity:

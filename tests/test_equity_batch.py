@@ -31,3 +31,18 @@ class EquityBatchTests(unittest.TestCase):
         q=next_queries(r,0,88*24*HOUR-1,7)
         self.assertEqual(len(q),13)
         self.assertEqual(q[0]["end_time"]+1,q[1]["start_time"])
+
+    def test_limit_and_segment_recovery(self):
+        r=inspect([(88*24*HOUR-1,1)],[e(88*24*HOUR-1,88*24*HOUR-1,terminal=True)],0,88*24*HOUR-1)
+        qs=next_queries(r,0,88*24*HOUR-1,90)
+        self.assertEqual(len(qs),2)
+        self.assertTrue(all(1<=q["limit"]<=2500 for q in qs))
+        self.assertEqual(qs[0]["end_time"]+1,qs[1]["start_time"])
+        self.assertEqual(qs[-1]["end_time"],88*24*HOUR-2)
+    def test_tail_priority(self):
+        r=inspect([(0,1),(4*HOUR,2)],[e(0,8*HOUR,4*HOUR)],0,8*HOUR)
+        self.assertEqual(next_queries(r,0,8*HOUR,90)[0]["start_time"],4*HOUR+1)
+    def test_common_gaps(self):
+        from whale_tracking.equity_batch import common_gaps
+        reports=[dict(wallet=w,audit=dict(ranges=[dict(kind="internal",start_time=a,end_time=b)])) for w,a,b in [("a",1,10),("b",5,15),("c",20,30)]]
+        self.assertEqual(common_gaps(reports),[dict(start_time=5,end_time=10,wallet_count=2,wallets=["a","b"])])

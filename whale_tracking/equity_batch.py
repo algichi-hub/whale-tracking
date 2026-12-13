@@ -7,6 +7,7 @@ from .full_enrichment_checks import guard_history,record,pilot_ok
 from .full_quote_diagnostics import error_details
 from .equity_recovery import retained,audit,subtract_ranges,checked_quote,schema_preflight,dataset_used,select_wallets,HOUR
 from . import hyperdash_equity as eq
+from .equity_quote import split_range,QuoteCache
 
 def initial_query(start,end):
     return dict(start_time=start,end_time=end,limit=max(1,math.ceil((end-start+1)/HOUR)))
@@ -43,12 +44,12 @@ def inspect(rows,evidence,start,end):
 def next_queries(report,start,end,segment):
     if report["status"]=="BLOCKED_NONTERMINAL_EMPTY":return []
     out=[]
-    for a,b in report["pending_ranges"]:
-        while a<=b:
-            z=min(b,a+segment*eq.DAY-1)
-            q=initial_query(a,z)
-            if report["status"]!="NOT_STARTED":q["limit"]=max(5,math.ceil((z-a+1)/HOUR*1.5))
-            out.append(q);a=z+1
+    first,last=report["first_ms"],report["last_ms"]
+    def priority(interval):
+        a,b=interval
+        return (0 if last is not None and a>last else 1 if first is not None and b<first else 2,a)
+    for a,b in sorted(report["pending_ranges"],key=priority):
+        out.extend(split_range(a,b,segment*eq.DAY,report["status"]!="NOT_STARTED"))
     return out
 
 def snapshot(store,w,start,end):
@@ -81,24 +82,26 @@ def batch(store,sid,*,depth=88,segment=90,execute=False,quote_only=False,monthly
             if not pilot_ok(store,sid,dict(dataset="equity_history",hash=h,address=admitted[0])):
                 raise BudgetError("Validated original equity pilot required")
         pool=select_wallets(admitted,wallets,batch_size) if wallets else admitted
-        reports=[];active=[]
+        reports=[];active=[];pending=[]
+        quotes=QuoteCache()
         for w in pool:
             rows,ev,report=snapshot(store,w,start,end)
             if report["acquisition_exhausted"]:
                 reports.append(summary(w,report,ev,[],0))
-            elif len(active)<batch_size:active.append(w)
+            else:pending.append((w,report))
+        active=[w for w,r in sorted(pending,key=lambda item: (item[1]["status"]!="PARTIAL",item[0]))[:batch_size]]
         # Preflight the first wave across all selected wallets before spending.
         plans={}
         def plan(w,report,ev):
             result=[]
-            for q in next_queries(report,start,end,segment):
+            for q in next_queries(report,start,end,segment)[:max_pages]:
                 url,h=request_spec("equity_history",w,q)
                 if receipt(store,"equity_history",h) is not None:raise Incomplete("Retained range made no progress; manual review")
                 x=dict(params=q,hash=h,ceiling=None)
                 if execute or quote_only:
                     try:
                         guard_history("equity_history",q,int(time.time()*1000))
-                        x["ceiling"]=checked_quote(url)
+                        x["ceiling"]=checked_quote(url,quotes)
                     except (URLError,Incomplete,ValueError,BudgetError) as exc:x["error"]=error_details(exc)
                 result.append(x)
             return result
@@ -128,7 +131,7 @@ def batch(store,sid,*,depth=88,segment=90,execute=False,quote_only=False,monthly
                         allowed(maximum)
                         def recheck(target):
                             guard_history("equity_history",q,int(time.time()*1000))
-                            cap=checked_quote(target);allowed(cap)
+                            cap=checked_quote(target,lambda u:quotes(u,fresh=True));allowed(cap)
                             if cap>maximum:raise BudgetError("Quote increased")
                             return cap
                         record(store,sid,dict(dataset="equity_history",hash=x["hash"]),"coverage",dict(address=w,params=q,status="REQUESTED",coverage_verified=False))
@@ -148,8 +151,40 @@ def batch(store,sid,*,depth=88,segment=90,execute=False,quote_only=False,monthly
                     actions.append(dict(status="INTERRUPTED",error=error_details(exc)))
                     record(store,sid,dict(dataset="equity_history",hash=checkpoint),"coverage",dict(address=w,status="INTERRUPTED",error=error_details(exc),coverage_verified=False))
             reports.append(summary(w,r,ev,actions,sum(e["credits_actual"] for e in ev if e["id"] not in initial_ids),p))
-        return dict(snapshot_id=sid,dataset="equity_history",eligible_count=len(admitted),selected_count=len(active),skipped_exhausted=sum(r["audit"]["acquisition_exhausted"] and not r["actions"] for r in reports),first_wave_max=first_max,wallet_reports=reports,monthly_used_before=used,monthly_used_after=consumed(store),dataset_used_before=ds_before,dataset_used_after=dataset_used(store),halted=halted,approved_kpis=False,coverage_verified=False)
+        return dict(snapshot_id=sid,dataset="equity_history",eligible_count=len(admitted),selected_count=len(active),skipped_exhausted=sum(r["audit"]["acquisition_exhausted"] and not r["actions"] for r in reports),first_wave_max=first_max,wallet_reports=reports,monthly_used_before=used,monthly_used_after=consumed(store),dataset_used_before=ds_before,dataset_used_after=dataset_used(store),halted=halted,quote_stats=quotes.stats(),common_gaps=common_gaps(reports),approved_kpis=False,coverage_verified=False)
     finally:store.db.execute("SELECT pg_advisory_unlock(426091)")
 
 def summary(w,report,ev,actions,new,plan=None):
     return dict(wallet=w,audit=report,receipt_ids=[e["id"] for e in ev],credits_actual=sum(e["credits_actual"] for e in ev),credits_estimated=sum(e["credits_estimated"] for e in ev),new_credits=new,actions=actions,plan=plan or [])
+
+def common_gaps(reports):
+    """Exact overlap of internal gaps in at least two distinct wallets.
+    Descriptive evidence only; never suppresses a paid range."""
+    events={}
+    for r in reports:
+        w=r["wallet"]
+        for g in r["audit"]["ranges"]:
+            if g["kind"]!="internal":continue
+            events.setdefault(g["start_time"],[]).append((w,1))
+            events.setdefault(g["end_time"]+1,[]).append((w,-1))
+    active={};out=[];previous=None
+    for t,changes in sorted(events.items()):
+        if previous is not None and t>previous and len(active)>=2:
+            out.append(dict(start_time=previous,end_time=t-1,wallet_count=len(active),wallets=sorted(active)))
+        for w,delta in changes:
+            active[w]=active.get(w,0)+delta
+            if not active[w]:del active[w]
+        previous=t
+    return out
+
+def compact(result):
+    from collections import Counter
+    reports=result["wallet_reports"]
+    return dict({k:v for k,v in result.items() if k not in ("wallet_reports","common_gaps")},
+        status_counts=dict(Counter(r["audit"]["status"] for r in reports)),
+        known_plan_max=sum(x["ceiling"] or 0 for r in reports for x in r["plan"]),
+        unquoted_count=sum(x["ceiling"] is None for r in reports for x in r["plan"]),
+        wallet_reports=[dict(wallet=r["wallet"],status=r["audit"]["status"],samples=r["audit"]["samples"],
+            pending_ranges=len(r["audit"]["pending_ranges"]),credits_actual=r["credits_actual"],new_credits=r["new_credits"],
+            errors=[x["error"] for x in r["plan"]+r["actions"] if "error" in x]) for r in reports],
+        common_gaps=[{k:v for k,v in g.items() if k!="wallets"} for g in result["common_gaps"]])

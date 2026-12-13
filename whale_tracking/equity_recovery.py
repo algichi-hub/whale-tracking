@@ -8,6 +8,7 @@ from .full_enrichment_checks import guard_history,record
 from .four_contracts import receipt
 from .durable_pages import continuation
 from . import hyperdash_equity as eq
+from .equity_quote import split_range,QuoteCache
 
 HOUR=3600000
 def cursor_expiry(cursor,now_ms):
@@ -138,15 +139,17 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
     policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
     if execute and (not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1] or type(recovery_cap) is not int or recovery_cap<0):
         raise BudgetError("Explicit recovery and monthly ceilings required")
-    for item in report["pending_ranges"]:
-        q={k:item[k] for k in ("start_time","end_time","limit")}
+    quotes=QuoteCache()
+    items=sorted(report["pending_ranges"],key=lambda x: ({"trailing":0,"leading":1}.get(x["kind"],2),x["start_time"]))
+    queries=[(item,q) for item in items for q in split_range(item["start_time"],item["end_time"],90*eq.DAY,True)]
+    for item,q in queries:
         url,h=request_spec("equity_history",wallet,q)
         previous=receipt(store,"equity_history",h)
         x=dict(dataset="equity_history",hash=h,params=q,kind=item["kind"],replay=previous is not None,ceiling=0 if previous else None)
         if not previous and (quote_only or execute):
             try:
                 guard_history("equity_history",q,int(time.time()*1000))
-                x["ceiling"]=checked_quote(url)
+                x["ceiling"]=checked_quote(url,quotes)
             except (Incomplete,BudgetError,ValueError) as exc:x["error"]=str(exc)
         plan.append(x)
     results=[]
@@ -161,7 +164,7 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
         def quoter(url):
             from .full_enrichment_checks import guard_url
             guard_url(url,int(time.time()*1000))
-            maximum=checked_quote(url)
+            maximum=checked_quote(url,lambda u:quotes(u,fresh=True))
             if consumed(store)+maximum>monthly_cap or dataset_used(store)+maximum>dataset_cap:raise BudgetError("Monthly or dataset ceiling")
             return maximum
         client=PaidClient(store,approved=True,max_requests=max(1,len(plan)),max_pages=1,quoter=quoter)
