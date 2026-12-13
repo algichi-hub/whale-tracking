@@ -145,7 +145,8 @@ def report(w,s,new=0,errors=None,plan=None,root=None):
        markets=dict(Counter(r["market"] for r in rows)),issues=s["issues"],errors=errors or [],plan=plan or [])
 
 def batch(store,sid,*,depth=88,execute=False,quote_only=False,reprocess=False,monthly_cap=None,dataset_cap=None,batch_cap=0,batch_size=1,wallets=None,max_pages=5,allow_split=False):
-    from .full_enrichment import eligible,consumed
+    from .full_enrichment import consumed
+    from .differential_enrichment import load_context
     if sum(map(bool,(execute,quote_only,reprocess)))>1:raise ValueError("Separate execution, quote and replay")
     if batch_size not in (1,5,10,50) or not 1<=depth<=90 or not 1<=max_pages<=20:raise ValueError("Invalid bounds")
     schema_preflight(store,equity=False)
@@ -153,17 +154,17 @@ def batch(store,sid,*,depth=88,execute=False,quote_only=False,reprocess=False,mo
         if not store.db.execute("SELECT has_table_privilege(current_user,'whale.trades',%s)",(priv,)).fetchone()[0]:raise BudgetError("Missing trades permission")
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     try:
-        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
+        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode IN ('snapshot','differential_enrichment') AND status='completed'",(sid,)).fetchone()
         if not row:raise ValueError("Completed snapshot required")
-        admitted=eligible(row[0]);end=int(row[0]["window_end_ms"]);root=query(end-depth*86400000,end-1)
+        admitted,pilot_sid,pilot_wallets=load_context(store,sid,row[0],depth);end=int(row[0]["window_end_ms"]);root=query(end-depth*86400000,end-1)
         if not admitted:raise ValueError("No admitted wallets")
         pool=select_wallets(admitted,wallets,batch_size) if wallets else admitted
         used=consumed(store);ds=dataset_used(store);cache=QuoteCache()
         if execute:
             policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or type(monthly_cap) is not int or not used<=monthly_cap<=policy[1] or type(dataset_cap) is not int or dataset_cap<ds or type(batch_cap) is not int or batch_cap<=0:raise BudgetError("Explicit dataset, batch and monthly ceilings required")
-            _,h=request_spec(DATASET,admitted[0],root)
-            if not pilot_ok(store,sid,dict(dataset=DATASET,hash=h,address=admitted[0])):raise BudgetError("Validated trade pilot required")
+            _,h=request_spec(DATASET,pilot_wallets[0],root)
+            if not pilot_ok(store,pilot_sid,dict(dataset=DATASET,hash=h,address=pilot_wallets[0])):raise BudgetError("Validated trade pilot required")
         def allowed(cap):
             budget_check(consumed(store),dataset_used(store),used,cap,monthly_cap,dataset_cap,batch_cap)
         def checkpoint(w,s):

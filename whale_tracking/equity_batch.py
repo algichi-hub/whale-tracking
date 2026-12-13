@@ -65,24 +65,25 @@ def save_rows(store,w,rows,start,end):
     eq.save(store,w,normalized_rows(rows))
 
 def batch(store,sid,*,depth=88,segment=90,execute=False,quote_only=False,monthly_cap=None,dataset_cap=None,batch_cap=0,batch_size=1,wallets=None,max_pages=5,reprocess=False):
-    from .full_enrichment import eligible,consumed
+    from .full_enrichment import consumed
+    from .differential_enrichment import load_context
     if sum(map(bool,(execute,quote_only,reprocess)))>1:raise ValueError("Separate quote, execution and offline reprocessing")
     if type(depth) is not int or not 1<=depth<=90 or type(segment) is not int or not 1<=segment<=90 or type(max_pages) is not int or not 1<=max_pages<=20:raise ValueError("Invalid bounds")
     if batch_size not in (1,5,10,50):raise ValueError("Batch size must be 1, 5, 10 or 50")
     schema_preflight(store)
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     try:
-        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
+        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode IN ('snapshot','differential_enrichment') AND status='completed'",(sid,)).fetchone()
         if not row:raise ValueError("Completed snapshot required")
-        admitted=eligible(row[0]);end=int(row[0]["window_end_ms"])-1;start=end+1-depth*eq.DAY
+        admitted,pilot_sid,pilot_wallets=load_context(store,sid,row[0],depth);end=int(row[0]["window_end_ms"])-1;start=end+1-depth*eq.DAY
         if not admitted:raise ValueError("No admitted wallets")
         used=consumed(store);ds_before=dataset_used(store)
         if execute:
             policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or type(monthly_cap) is not int or not used<=monthly_cap<=policy[1] or type(dataset_cap) is not int or dataset_cap<ds_before or type(batch_cap) is not int or batch_cap<=0:
                 raise BudgetError("Explicit monthly, dataset and batch ceilings required")
-            _,h=request_spec("equity_history",admitted[0],initial_query(start,end))
-            if not pilot_ok(store,sid,dict(dataset="equity_history",hash=h,address=admitted[0])):
+            _,h=request_spec("equity_history",pilot_wallets[0],initial_query(start,end))
+            if not pilot_ok(store,pilot_sid,dict(dataset="equity_history",hash=h,address=pilot_wallets[0])):
                 raise BudgetError("Validated original equity pilot required")
         pool=select_wallets(admitted,wallets,batch_size) if wallets else admitted
         reports=[];active=[];pending=[]

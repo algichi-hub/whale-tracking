@@ -112,16 +112,17 @@ def dataset_used(store):
         AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')""").fetchone()[0])
 
 def batch(store,sid,*,execute=False,quote_only=False,reprocess=False,monthly_cap=None,dataset_cap=None,batch_cap=0,batch_size=1,wallets=None,max_age_seconds=3600):
-    from .full_enrichment import eligible,consumed
+    from .full_enrichment import consumed
+    from .differential_enrichment import load_context
     if sum(map(bool,(execute,quote_only,reprocess)))>1 or batch_size not in (1,5,10,50) or not 1<=max_age_seconds<=86400:raise ValueError("Invalid risk mode")
     schema_preflight(store,equity=False)
     for priv in ("SELECT","INSERT"):
         if not store.db.execute("SELECT has_table_privilege(current_user,'whale.discipline_evidence',%s)",(priv,)).fetchone()[0]:raise BudgetError("Missing position permission")
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     try:
-        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
+        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode IN ('snapshot','differential_enrichment') AND status='completed'",(sid,)).fetchone()
         if not row:raise ValueError("Completed snapshot required")
-        admitted=eligible(row[0]);end=int(row[0]["window_end_ms"])
+        admitted,pilot_sid,pilot_wallets=load_context(store,sid,row[0]);end=int(row[0]["window_end_ms"])
         if not admitted:raise ValueError("No admitted wallets")
         pool=select_wallets(admitted,wallets,batch_size) if wallets else admitted
         used=consumed(store);ds=dataset_used(store);cache=QuoteCache()
@@ -129,7 +130,7 @@ def batch(store,sid,*,execute=False,quote_only=False,reprocess=False,monthly_cap
             policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or type(monthly_cap) is not int or not used<=monthly_cap<=policy[1] or type(dataset_cap) is not int or dataset_cap<ds or type(batch_cap) is not int or batch_cap<=0:raise BudgetError("Explicit risk ceilings required")
             _,h=request_spec(DS,admitted[0],Q)
-            if not validate_retained_pilot(store,sid,admitted,end,int(time.time()*1000)):raise BudgetError("Validated risk pilot required; empty pilot needs nonempty admitted retained evidence")
+            if not validate_retained_pilot(store,pilot_sid,pilot_wallets,end,int(time.time()*1000)):raise BudgetError("Validated risk pilot required; empty pilot needs nonempty admitted retained evidence")
         def allowed(cap):budget_check(consumed(store),dataset_used(store),used,cap,monthly_cap,dataset_cap,batch_cap)
         def replay(w,r,write):
             a=inspect(r[2],w,end,int(time.time()*1000),max_age_seconds*1000)

@@ -112,16 +112,17 @@ def dataset_used(store):
        AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')""").fetchone()[0])
 
 def batch(store,sid,*,depth=87,execute=False,quote_only=False,reprocess=False,monthly_cap=None,dataset_cap=None,batch_cap=0,batch_size=1,wallets=None,max_pages=5):
-    from .full_enrichment import eligible,consumed
+    from .full_enrichment import consumed
+    from .differential_enrichment import load_context
     if sum(map(bool,(execute,quote_only,reprocess)))>1 or batch_size not in (1,5,10,50) or not 1<=max_pages<=20:raise ValueError("Invalid calendar batch mode")
     schema_preflight(store,equity=False)
     for priv in ("SELECT","INSERT"):
         if not store.db.execute("SELECT has_table_privilege(current_user,'whale.daily_metrics',%s)",(priv,)).fetchone()[0]:raise BudgetError("Missing daily metrics permission")
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     try:
-        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
+        row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode IN ('snapshot','differential_enrichment') AND status='completed'",(sid,)).fetchone()
         if not row:raise ValueError("Completed snapshot required")
-        admitted=eligible(row[0])
+        admitted,pilot_sid,pilot_wallets=load_context(store,sid,row[0],depth,"pnl_calendar")
         if not admitted:raise ValueError("No admitted wallets")
         scope=window(int(row[0]["window_end_ms"]),depth,int(time.time()*1000));q=scope["query"]
         pool=select_wallets(admitted,wallets,batch_size) if wallets else admitted
@@ -129,8 +130,8 @@ def batch(store,sid,*,depth=87,execute=False,quote_only=False,reprocess=False,mo
         if execute:
             policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
             if not policy or not policy[0] or type(monthly_cap) is not int or not used<=monthly_cap<=policy[1] or type(dataset_cap) is not int or dataset_cap<ds or type(batch_cap) is not int or batch_cap<=0:raise BudgetError("Explicit calendar ceilings required")
-            _,h=request_spec(DS,admitted[0],q)
-            if not pilot_ok(store,sid,dict(dataset=DS,hash=h,address=admitted[0])):raise BudgetError("Validated calendar pilot required for this exact window")
+            _,h=request_spec(DS,pilot_wallets[0],q)
+            if not pilot_ok(store,pilot_sid,dict(dataset=DS,hash=h,address=pilot_wallets[0])):raise BudgetError("Validated calendar pilot required for this exact window")
         def allowed(cap):budget_check(consumed(store),dataset_used(store),used,cap,monthly_cap,dataset_cap,batch_cap)
         def checkpoint(w,s):
             normalize(store,w,s,q)
