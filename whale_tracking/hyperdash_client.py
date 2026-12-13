@@ -15,6 +15,7 @@ ROUTES = {
     "discipline_order_history": "/v1/accounts/{address}/orders",
     "discipline_risk": "/v1/accounts/{address}/risk",
     "copytraders": "/v1/traders/groups/copytraders",
+    "trader_screener": "/v1/traders/screener",
     "pnl_calendar": "/v1/accounts/{address}/pnl-calendar",
     "equity_history": "/v1/accounts/{address}/account-value",
     "completed_trades": "/v1/accounts/{address}/trades",
