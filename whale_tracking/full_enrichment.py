@@ -157,7 +157,8 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
     output=[];failed_datasets=set()
     def guarded_quote(url):
         guard_url(url,int(time.time()*1000))
-        maximum=quote(url)
+        from .equity_recovery import checked_quote
+        maximum=checked_quote(url,quote)
         if consumed(store)+maximum>monthly_cap:raise BudgetError("Cumulative execution ceiling")
         return maximum
     if execute:
@@ -193,6 +194,9 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
             except (ValueError,TypeError,KeyError,AttributeError,Incomplete) as exc:
                 failed_datasets.add(dataset)
                 output.append(dict(x,status="RAW_RETAINED_OR_INCOMPLETE",error=str(exc),coverage_verified=False))
+            except URLError as exc:
+                failed_datasets.add(dataset)
+                output.append(dict(x,status="HTTP_INTERRUPTED",error=error_details(exc),coverage_verified=False))
             record(store,snapshot_id,x,"coverage",dict(x["coverage"] or {},address=w,params=q,status=output[-1]["status"],coverage_verified=False,approved=False))
             print(json.dumps({"progress":len(output),"total":len(plan),"dataset":dataset,"address":w,"status":output[-1]["status"]}),file=__import__("sys").stderr,flush=True)
     return dict(snapshot_id=snapshot_id,end_ms=end,eligible_count=len(wallets),wallets=wallets,blocked=BLOCKED,first_page_new_max=first_max,
@@ -202,6 +206,8 @@ def run(store,snapshot_id,execute=False,monthly_cap=None,quote_only=False,max_pa
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--snapshot-id",type=int)
+    p.add_argument("--recover-equity",action="store_true",help="Audit or recover one admitted wallet from retained receipts")
+    p.add_argument("--recovery-cap",type=int,default=0)
     p.add_argument("--quote",action="store_true")
     p.add_argument("--execute",action="store_true")
     p.add_argument("--monthly-cap",type=int)
@@ -221,6 +227,14 @@ def main():
             row=s.db.execute("SELECT id FROM whale.pipeline_runs WHERE mode='snapshot' AND status='completed' ORDER BY id DESC LIMIT 1").fetchone()
             if not row:raise ValueError("No completed snapshot")
             sid=row[0]
+        if a.recover_equity:
+            from .equity_recovery import recover
+            result=recover(s,sid,depth=a.depth,quote_only=a.quote,execute=a.execute,monthly_cap=a.monthly_cap,recovery_cap=a.recovery_cap)
+            print(json.dumps(result,indent=2,default=str))
+            return
+        if a.execute or a.quote or a.diagnose:
+            from .equity_recovery import schema_preflight
+            schema_preflight(s, equity=False)
         result=run(s,sid,a.execute,a.monthly_cap,a.quote,a.max_pages,a.datasets,a.depth,a.segment,a.diagnose,a.pilot_validation)
         if not a.verbose_plan:
             result.pop("plan",None);result.pop("wallets",None)
