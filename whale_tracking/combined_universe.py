@@ -89,6 +89,42 @@ def load_members(db, screening_id):
     return addresses
 
 
+def admission_policy(cfg):
+    """Validate independent completed-trade admission."""
+    if cfg.get("enabled") is not True or cfg.get("admission_logic") != "OR":
+        raise ValueError("Enabled OR admission policy required")
+    t = cfg.get("completed_trades")
+    if not isinstance(t, dict) or any(type(t.get(k)) is not int for k in ("min_30d", "max_30d", "max_7d")):
+        raise ValueError("Integer completed-trade thresholds required")
+    if not 0 <= t["min_30d"] <= t["max_30d"] or not 0 <= t["max_7d"] <= t["max_30d"]:
+        raise ValueError("Invalid completed-trade thresholds")
+    return dict(enabled=True, admission_logic="OR", completed_trades={k:t[k] for k in ("min_30d", "max_30d", "max_7d")})
+
+
+def order_config(cfg):
+    return {k:v for k,v in cfg.items() if k not in ("admission_logic", "completed_trades")}
+
+
+def admission_summary(db, screening_id):
+    counts = dict(db.execute("""SELECT admission_status,count(*) FROM whale.combined_admission
+        WHERE screening_run_id=%s GROUP BY admission_status ORDER BY admission_status""", (screening_id,)))
+    if not 100 <= sum(counts.values()) <= 200:
+        raise ValueError("Missing or incomplete combined admission view")
+    return dict(screening_run_id=screening_id, total=sum(counts.values()),
+                eligible=sum(n for k,n in counts.items() if k.startswith("COMPATIBLE_")),
+                statuses=counts)
+
+
+def publish_admission(store, screening_id):
+    """Reimport derived eligibility from stored rows; no HTTP calls."""
+    load_members(store.db, screening_id)
+    value = admission_policy(config("prefilter"))
+    with store.db.transaction():
+        store.db.execute("UPDATE whale.screening_runs SET criteria=criteria||%s WHERE id=%s",
+                         (store.json({"admission_policy":value}),screening_id))
+        return admission_summary(store.db, screening_id)
+
+
 def discover(store, credit_cap):
     """Reuse recent Copytrade and combined rankings; at most one paid data call."""
     if type(credit_cap) is not int or credit_cap < 1:
@@ -105,7 +141,7 @@ def discover(store, credit_cap):
           AND criteria->>'copytrade_run_id'=%s AND created_at>=now()-interval '24 hours'
         ORDER BY id DESC LIMIT 1""", (GROUP, str(copy_id))).fetchone()
     if prior:
-        load_members(db, prior[0])
+        publish_admission(store, prior[0])
         return prior[0]
     copy_rows = list(db.execute("SELECT address,rank,metrics FROM whale.screening_candidates WHERE run_id=%s ORDER BY rank",
                                 (copy_id,)))
@@ -123,7 +159,8 @@ def discover(store, credit_cap):
     if not receipt:
         raise RuntimeError("Missing discovery receipt")
     criteria = dict(group=GROUP, copytrade_run_id=copy_id, capital_sort="accountValue",
-                    capital_limit=100, prefilter_status="pending")
+                    capital_limit=100, prefilter_status="pending",
+                    admission_policy=admission_policy(config("prefilter")))
     with db.transaction():
         run_id = db.execute("""INSERT INTO whale.screening_runs(criteria,source_request_id,status)
             VALUES (%s,%s,'completed') RETURNING id""",
@@ -169,8 +206,11 @@ def prepare(store, screening_id, reuse_snapshot=None):
         AND details->>'screening_run_id'=%s AND status IN ('partial','completed')
         ORDER BY id DESC LIMIT 1""", (MODE, str(screening_id))).fetchone()
     if prior:
+        publish_admission(store, screening_id)
         return prior[0]
-    cfg = config("prefilter")
+    full_cfg = config("prefilter")
+    rule = admission_policy(full_cfg)
+    cfg = order_config(full_cfg)
     cfg["protected_wallets_exempt"] = False
     validate_config(cfg)
     end = int(time.time() // 3600 * 3600000)
@@ -178,7 +218,7 @@ def prepare(store, screening_id, reuse_snapshot=None):
     if reuse_snapshot is not None:
         row = db.execute("""SELECT details FROM whale.pipeline_runs
             WHERE id=%s AND mode='snapshot' AND status='completed'""", (reuse_snapshot,)).fetchone()
-        if not row or not row[0].get("strict_prefilter") or row[0].get("prefilter_config") != cfg:
+        if not row or not row[0].get("strict_prefilter") or order_config(row[0].get("prefilter_config") or {}) != cfg:
             raise ValueError("Source snapshot does not match strict prefilter")
         old = row[0]
         end = int(old["window_end_ms"])
@@ -194,7 +234,7 @@ def prepare(store, screening_id, reuse_snapshot=None):
             VALUES (%s,%s,%s,CASE WHEN %s='completed' THEN now() END) RETURNING id""",
             (MODE, state, store.json(details), state)).fetchone()[0]
         db.execute("""UPDATE whale.screening_runs SET criteria=criteria||%s WHERE id=%s""",
-                   (store.json(dict(prefilter_run_id=run_id,prefilter_status=state)),screening_id))
+                   (store.json(dict(prefilter_run_id=run_id,prefilter_status=state,admission_policy=rule)),screening_id))
     return run_id
 
 
@@ -249,6 +289,7 @@ def main(argv=None):
     modes.add_argument("--discover", action="store_true")
     modes.add_argument("--prepare", type=int, metavar="SCREENING_RUN_ID")
     modes.add_argument("--run-id", type=int)
+    modes.add_argument("--reimport-admission", type=int, metavar="SCREENING_RUN_ID")
     p.add_argument("--estimated-credits", type=int)
     p.add_argument("--reuse-snapshot-id", type=int)
     p.add_argument("--allow-network", action="store_true")
@@ -275,8 +316,13 @@ def main(argv=None):
             print("Combined screening run", discover(store, a.estimated_credits))
         elif a.prepare is not None:
             print("Combined prefilter run", prepare(store, a.prepare, a.reuse_snapshot_id))
+        elif a.reimport_admission is not None:
+            print(publish_admission(store, a.reimport_admission))
         else:
             print(resume(store, a.run_id, a.max_wallets))
+            row = store.db.execute("SELECT details->>'screening_run_id' FROM whale.pipeline_runs WHERE id=%s", (a.run_id,)).fetchone()
+            if row:
+                print(publish_admission(store, int(row[0])))
     finally:
         store.close()
 

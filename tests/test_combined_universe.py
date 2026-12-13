@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch, Mock
-from whale_tracking.combined_universe import normalize_capital, combine, summarize, validate_config, resume
+from whale_tracking.combined_universe import normalize_capital, combine, summarize, validate_config, resume, admission_policy, order_config
 
 def addr(i):
     return "0x"+format(i,"040x")
@@ -67,3 +67,16 @@ class CombinedUniverseTests(unittest.TestCase):
             with self.assertRaises(OSError): resume(store,9,acquire=Mock(side_effect=OSError("network")))
             persist.assert_not_called()
         self.assertEqual(ds["prefilter"],{})
+
+    def test_default_or_policy(self):
+        from whale_tracking.snapshot import config
+        rule=admission_policy(config("prefilter"))
+        self.assertEqual(rule, {"enabled":True,"admission_logic":"OR",
+            "completed_trades":{"min_30d":3,"max_30d":100,"max_7d":25}})
+        self.assertNotIn("completed_trades", order_config(config("prefilter")))
+
+    def test_invalid_trade_thresholds(self):
+        base={"enabled":True,"admission_logic":"OR","completed_trades":{"min_30d":3,"max_30d":100,"max_7d":25}}
+        for value in (True,-1,101,"25"):
+            bad={**base,"completed_trades":{**base["completed_trades"],"max_7d":value}}
+            with self.assertRaises(ValueError): admission_policy(bad)

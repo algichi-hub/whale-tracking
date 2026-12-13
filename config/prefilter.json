@@ -17,5 +17,11 @@
     }
   },
   "max_pages_per_window": 6,
-  "max_pages_per_wallet": 12
+  "max_pages_per_wallet": 12,
+  "admission_logic": "OR",
+  "completed_trades": {
+    "min_30d": 3,
+    "max_30d": 100,
+    "max_7d": 25
+  }
 }
