@@ -208,6 +208,9 @@ def main():
     p.add_argument("--snapshot-id",type=int)
     p.add_argument("--recover-equity",action="store_true",help="Audit or recover one admitted wallet from retained receipts")
     p.add_argument("--recovery-cap",type=int,default=0)
+    p.add_argument("--recovery-wallets",nargs="+")
+    p.add_argument("--recovery-batch-size",type=int,default=1)
+    p.add_argument("--dataset-cap",type=int)
     p.add_argument("--quote",action="store_true")
     p.add_argument("--execute",action="store_true")
     p.add_argument("--monthly-cap",type=int)
@@ -229,7 +232,7 @@ def main():
             sid=row[0]
         if a.recover_equity:
             from .equity_recovery import recover
-            result=recover(s,sid,depth=a.depth,quote_only=a.quote,execute=a.execute,monthly_cap=a.monthly_cap,recovery_cap=a.recovery_cap)
+            result=recover(s,sid,depth=a.depth,quote_only=a.quote,execute=a.execute,monthly_cap=a.monthly_cap,recovery_cap=a.recovery_cap,wallets=a.recovery_wallets,batch_size=a.recovery_batch_size,dataset_cap=a.dataset_cap)
             print(json.dumps(result,indent=2,default=str))
             return
         if a.execute or a.quote or a.diagnose:

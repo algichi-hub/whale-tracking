@@ -30,3 +30,28 @@ class RecoveryTests(unittest.TestCase):
         s=MagicMock()
         s.db.execute.return_value.fetchone.side_effect=[("whale.pipeline_runs",),(False,)]
         with self.assertRaisesRegex(BudgetError,"Missing SELECT"):schema_preflight(s)
+
+class ExhaustionTests(unittest.TestCase):
+    def test_terminal_empty_suppresses_changed_limit(self):
+        from whale_tracking.equity_recovery import classify_audit
+        report=audit([(0,1),(4*HOUR,2)],0,4*HOUR)
+        evidence=[dict(id=10,terminal=True,exact_range=True,start_time=1,end_time=4*HOUR-1,rows=0),
+                  dict(id=12,terminal=True,exact_range=True,start_time=4*HOUR,end_time=4*HOUR,rows=1)]
+        out=classify_audit(report,evidence,0,4*HOUR)
+        self.assertEqual(out["pending_ranges"],[])
+        self.assertEqual(out["status"],"COMPLETE_WITH_GAPS")
+        self.assertFalse(out["coverage_verified"])
+    def test_partial_overlap_not_reacquired(self):
+        from whale_tracking.equity_recovery import subtract_ranges
+        self.assertEqual(subtract_ranges(0,100,[(20,40),(35,60)]),[(0,19),(61,100)])
+    def test_nonterminal_not_exhausted(self):
+        from whale_tracking.equity_recovery import classify_audit
+        report=audit([(0,1),(4*HOUR,2)],0,4*HOUR)
+        out=classify_audit(report,[dict(id=9,terminal=False,exact_range=True,start_time=0,end_time=4*HOUR)],0,4*HOUR)
+        self.assertTrue(out["pending_ranges"])
+        self.assertFalse(out["acquisition_exhausted"])
+    def test_admission(self):
+        from whale_tracking.equity_recovery import select_wallets
+        self.assertEqual(select_wallets(["a","b"],["b"],1),["b"])
+        with self.assertRaises(ValueError):select_wallets(["a"],["b"],1)
+        with self.assertRaises(ValueError):select_wallets(["a"],["a","a"],2)

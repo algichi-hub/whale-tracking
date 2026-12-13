@@ -77,10 +77,12 @@ def retained(store,wallet,start,end):
                 if t in rows and rows[t]!=v:raise ValueError("Conflicting retained observation")
                 rows[t]=v
         cursor=continuation(payload)
-        evidence.append(dict(id=rid,rows=len(parsed),terminal=cursor is None,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
+        query=params.get("query",{}) if isinstance(params,dict) else {}
+        exact_range=query.get("start_time")==lo and query.get("end_time")==hi and "cursor" not in query
+        evidence.append(dict(id=rid,rows=len(parsed),terminal=cursor is None,start_time=lo,end_time=hi,exact_range=exact_range,credits_actual=actual,credits_estimated=ceiling,savings=ceiling-actual,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
     return sorted(rows.items()),evidence
 
-def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0):
+def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,wallets=None,batch_size=1,dataset_cap=None):
     from .full_enrichment import eligible,consumed
     if type(depth) is not int or not 1<=depth<=90:raise ValueError("Invalid depth")
     if execute and quote_only:raise ValueError("Separate quote and execution")
@@ -88,18 +90,46 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
     if not store.db.execute("SELECT pg_try_advisory_lock(426091)").fetchone()[0]:raise BudgetError("Snapshot active")
     row=store.db.execute("SELECT details FROM whale.pipeline_runs WHERE id=%s AND mode='snapshot' AND status='completed'",(sid,)).fetchone()
     if not row:raise ValueError("Completed snapshot required")
-    wallets=eligible(row[0])
-    if not wallets:raise ValueError("No admitted wallet")
-    wallet=wallets[0];end=int(row[0]["window_end_ms"])-1;start=end+1-depth*eq.DAY
+    admitted=eligible(row[0])
+    chosen=select_wallets(admitted,wallets,batch_size)
+    end=int(row[0]["window_end_ms"])-1;start=end+1-depth*eq.DAY
+    used=consumed(store)
+    if execute and (type(dataset_cap) is not int or dataset_cap<=0 or type(recovery_cap) is not int or recovery_cap<=0):
+        raise BudgetError("Explicit dataset and batch recovery ceilings required")
+    # Quote entire batch before any paid request; single lock covers all wallets.
+    reports=[recover_wallet(store,sid,w,end,start,quote_only=quote_only or execute) for w in chosen]
+    if execute:
+        policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
+        if not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1]:
+            raise BudgetError("Explicit cumulative monthly ceiling required")
+        ceilings=[x["ceiling"] for r in reports for x in r["plan"]]
+        if any(c is None for c in ceilings):raise BudgetError("Unquoted batch")
+        total=sum(ceilings)
+        if total>recovery_cap or used+total>monthly_cap or dataset_used(store)+total>dataset_cap:
+            raise BudgetError("Batch or dataset ceiling exceeded")
+        remaining=recovery_cap
+        completed=[]
+        for w in chosen:
+            before=consumed(store)
+            r=recover_wallet(store,sid,w,end,start,execute=True,monthly_cap=monthly_cap,recovery_cap=remaining,dataset_cap=dataset_cap)
+            completed.append(r)
+            remaining-=consumed(store)-before
+            if any(x["status"]=="INTERRUPTED" for x in r["results"]):break
+        reports=completed
+    common=dict(snapshot_id=sid,eligible_count=len(admitted),monthly_used_before=used,monthly_used_after=consumed(store),dataset_used=dataset_used(store),approved_kpis=False,bulk_approved=False)
+    if len(chosen)==1 and reports:return dict(reports[0],**common)
+    return dict(common,wallet_reports=reports,selected_count=len(chosen),processed_count=len(reports))
+
+def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,dataset_cap=None):
     rows,evidence=retained(store,wallet,start,end)
     if not rows:raise BudgetError("No retained observations; recovery is not initial acquisition")
-    report=audit(rows,start,end)
+    report=classify_audit(audit(rows,start,end),evidence,start,end)
     plan=[]
     used=consumed(store)
     policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
     if execute and (not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1] or type(recovery_cap) is not int or recovery_cap<=0):
         raise BudgetError("Explicit positive recovery and monthly ceilings required")
-    for item in report["ranges"]:
+    for item in report["pending_ranges"]:
         q={k:item[k] for k in ("start_time","end_time","limit")}
         url,h=request_spec("equity_history",wallet,q)
         previous=receipt(store,"equity_history",h)
@@ -114,7 +144,7 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
     if execute:
         if any(x["ceiling"] is None for x in plan):raise BudgetError("Unquoted recovery range")
         total=sum(x["ceiling"] for x in plan)
-        if total>recovery_cap or used+total>monthly_cap:raise BudgetError("Recovery ceiling exceeded")
+        if total>recovery_cap or used+total>monthly_cap or dataset_used(store)+total>dataset_cap:raise BudgetError("Recovery ceiling exceeded")
         known=dict(eq.load(store,wallet,start,end))
         if any(t in known and known[t]!=v for t,v in rows):raise ValueError("Conflicting normalized observation")
         eq.save(store,wallet,rows)
@@ -123,7 +153,7 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
             from .full_enrichment_checks import guard_url
             guard_url(url,int(time.time()*1000))
             maximum=checked_quote(url)
-            if consumed(store)+maximum>monthly_cap:raise BudgetError("Monthly ceiling")
+            if consumed(store)+maximum>monthly_cap or dataset_used(store)+maximum>dataset_cap:raise BudgetError("Monthly or dataset ceiling")
             return maximum
         client=PaidClient(store,approved=True,max_requests=max(1,len(plan)),max_pages=1,quoter=quoter)
         for x in plan:
@@ -144,7 +174,7 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
                 known=dict(eq.load(store,wallet,q["start_time"],q["end_time"]))
                 if any(t in known and known[t]!=v for t,v in values):raise ValueError("Conflicting normalized observation")
                 eq.save(store,wallet,values)
-                details.update(status="PARTIAL" if continuation(payload) else ("PARSED" if values else "EMPTY_UNCERTIFIED"),rows=len(values),ledger_id=prior[0])
+                details.update(status="PARTIAL" if continuation(payload) else ("PARSED" if values else "GAPS_PROVIDER_EMPTY"),rows=len(values),ledger_id=prior[0],credits_actual=prior[3],credits_estimated=prior[4],savings=prior[4]-prior[3])
             except (Incomplete,URLError,ValueError,BudgetError) as exc:
                 details.update(status="INTERRUPTED",error=error_details(exc))
                 record(store,sid,x,"coverage",details);results.append(details)
@@ -152,4 +182,57 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
             record(store,sid,x,"coverage",details);results.append(details)
         rows,evidence=retained(store,wallet,start,end)
         report=audit(rows,start,end)
-    return dict(snapshot_id=sid,wallet=wallet,eligible_count=len(wallets),audit=report,receipts=evidence,plan=plan,results=results,monthly_used_before=used,monthly_used_after=consumed(store),approved_kpis=False,bulk_approved=False)
+        attest_recovery(store,sid,wallet,start,end,report,evidence)
+    return dict(wallet=wallet,audit=report,receipts=evidence,plan=plan,results=results,receipt_credits=dict(actual=sum(x["credits_actual"] for x in evidence),estimated=sum(x["credits_estimated"] for x in evidence)))
+
+def select_wallets(admitted,requested,batch_size):
+    if type(batch_size) is not int or not 1<=batch_size<=50:raise ValueError("Invalid batch size")
+    chosen=list(requested) if requested else admitted[:batch_size]
+    if not chosen or len(chosen)>batch_size or len(set(chosen))!=len(chosen) or not set(chosen)<=set(admitted):
+        raise ValueError("Wallet selection must be unique and admitted, within batch size")
+    return chosen
+
+def dataset_used(store):
+    return int(store.db.execute("""SELECT coalesce(sum(coalesce(credits_actual,credits_estimated)),0)
+        FROM whale.api_requests WHERE provider='hyperdash' AND endpoint='equity_history'
+        AND requested_at>=date_trunc('month',now()) AND status IN ('planned','success','error')""").fetchone()[0])
+
+def subtract_ranges(lo,hi,covered):
+    pending=[(lo,hi)]
+    for a,b in sorted(covered):
+        nxt=[]
+        for l,h in pending:
+            if b<l or a>h:nxt.append((l,h));continue
+            if l<a:nxt.append((l,a-1))
+            if b<h:nxt.append((b+1,h))
+        pending=nxt
+    return pending
+
+def classify_audit(report,evidence,start,end):
+    # Terminal exact-range receipts prove the provider answered that query,
+    # not that the source has continuous observations.
+    terminal=[(x["start_time"],x["end_time"]) for x in evidence if x["terminal"] and x["exact_range"]]
+    pending=[];documented=[]
+    for gap in report["ranges"]:
+        lo,hi=gap["start_time"],gap["end_time"]
+        left=subtract_ranges(lo,hi,terminal)
+        for a,b in left:
+            pending.append(dict(start_time=a,end_time=b,kind=gap["kind"],limit=max(5,math.ceil((b-a+1)/HOUR*1.5))))
+        if not left:documented.append(dict(gap,status="GAPS_PROVIDER_EMPTY",receipt_ids=[x["id"] for x in evidence if x["terminal"] and x["exact_range"] and x["start_time"]<=hi and x["end_time"]>=lo]))
+    # A nonterminal initial page can be superseded only by exact terminal
+    # coverage of its suffix. Hourly boundary tolerance is NOT source certification.
+    last=report["last_ms"]
+    suffix_ok=last is not None and (end-last<=2*HOUR) and any(x["terminal"] and x["exact_range"] and x["end_time"]>=end for x in evidence)
+    exhausted=bool(report["samples"] and not pending and suffix_ok)
+    return dict(report,pending_ranges=pending,documented_gaps=documented,acquisition_exhausted=exhausted,
+                status=("COMPLETE_WITH_GAPS" if report["ranges"] else "UNVERIFIED") if exhausted else ("GAPS_DETECTED" if pending else "UNVERIFIED"))
+
+def attest_recovery(store,sid,wallet,start,end,report,evidence):
+    if not report["acquisition_exhausted"]:return
+    # Only the exact original unsegmented pilot identity can be attested.
+    q={"start_time":start,"end_time":end,"limit":(end-start+1)//HOUR}
+    _,h=request_spec("equity_history",wallet,q)
+    original=receipt(store,"equity_history",h)
+    if original is None or not any(x["id"]==original[0] for x in evidence):return
+    record(store,sid,dict(dataset="equity_history",hash=h),"pilot",dict(status="RECOVERY_PARSED",contract_version="1",
+        coverage_status=report["status"],receipt_ids=[x["id"] for x in evidence],approved=False,coverage_verified=False))
