@@ -51,6 +51,14 @@ class FullEnrichmentTests(unittest.TestCase):
             with self.assertRaises(BudgetError):run(store(),7,execute=True,monthly_cap=501)
             q.assert_not_called();c.assert_not_called()
     def test_preflight_budget_blocks(self):
-        with patch("whale_tracking.full_enrichment.receipt",return_value=None),patch("whale_tracking.full_enrichment.quote",return_value=100),patch("whale_tracking.full_enrichment.PaidClient") as c:
-            with self.assertRaises(BudgetError):run(store(),7,execute=True,monthly_cap=500)
+        with patch("whale_tracking.full_enrichment.receipt",return_value=None),patch("whale_tracking.full_enrichment.quote",return_value=400) as q,patch("whale_tracking.full_enrichment.pilot_ok",return_value=True) as validated,patch("whale_tracking.full_enrichment.PaidClient") as c:
+            with self.assertRaisesRegex(BudgetError,"First-page quote total exceeds ceiling"):
+                run(store(),7,execute=True,monthly_cap=500,selected=["risk"])
+            q.assert_called_once()
+            validated.assert_called_once()
+            c.assert_not_called()
+    def test_missing_pilot_blocks_acquisition(self):
+        with patch("whale_tracking.full_enrichment.receipt",return_value=None),patch("whale_tracking.full_enrichment.quote",return_value=1),patch("whale_tracking.full_enrichment.pilot_ok",return_value=False),patch("whale_tracking.full_enrichment.PaidClient") as c:
+            with self.assertRaisesRegex(BudgetError,"Pilot validation required"):
+                run(store(),7,execute=True,monthly_cap=500,selected=["risk"])
             c.assert_not_called()
