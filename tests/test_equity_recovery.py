@@ -55,3 +55,15 @@ class ExhaustionTests(unittest.TestCase):
         self.assertEqual(select_wallets(["a","b"],["b"],1),["b"])
         with self.assertRaises(ValueError):select_wallets(["a"],["b"],1)
         with self.assertRaises(ValueError):select_wallets(["a"],["a","a"],2)
+
+    def test_existing_receipts_no_quote(self):
+        from unittest.mock import patch
+        from whale_tracking.equity_recovery import recover_wallet
+        s=MagicMock()
+        evidence=[dict(id=10,terminal=True,exact_range=True,start_time=1,end_time=4*HOUR-1,rows=0,credits_actual=10,credits_estimated=87),
+                  dict(id=12,terminal=True,exact_range=True,start_time=4*HOUR,end_time=4*HOUR,rows=1,credits_actual=11,credits_estimated=112)]
+        with patch("whale_tracking.equity_recovery.retained",return_value=([(0,1),(4*HOUR,2)],evidence)),patch("whale_tracking.full_enrichment.consumed",return_value=2432),patch("whale_tracking.equity_recovery.checked_quote") as q:
+            r=recover_wallet(s,8,"a",4*HOUR,0,quote_only=True)
+            self.assertEqual(r["plan"],[])
+            self.assertEqual(r["receipt_credits"]["actual"],21)
+            q.assert_not_called()

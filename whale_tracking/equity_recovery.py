@@ -121,14 +121,15 @@ def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None
     return dict(common,wallet_reports=reports,selected_count=len(chosen),processed_count=len(reports))
 
 def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,dataset_cap=None):
+    from .full_enrichment import consumed
     rows,evidence=retained(store,wallet,start,end)
     if not rows:raise BudgetError("No retained observations; recovery is not initial acquisition")
     report=classify_audit(audit(rows,start,end),evidence,start,end)
     plan=[]
     used=consumed(store)
     policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
-    if execute and (not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1] or type(recovery_cap) is not int or recovery_cap<=0):
-        raise BudgetError("Explicit positive recovery and monthly ceilings required")
+    if execute and (not policy or not policy[0] or type(monthly_cap) is not int or not used<monthly_cap<=policy[1] or type(recovery_cap) is not int or recovery_cap<0):
+        raise BudgetError("Explicit recovery and monthly ceilings required")
     for item in report["pending_ranges"]:
         q={k:item[k] for k in ("start_time","end_time","limit")}
         url,h=request_spec("equity_history",wallet,q)
@@ -141,6 +142,7 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
             except (Incomplete,BudgetError,ValueError) as exc:x["error"]=str(exc)
         plan.append(x)
     results=[]
+    pilot_attested=False
     if execute:
         if any(x["ceiling"] is None for x in plan):raise BudgetError("Unquoted recovery range")
         total=sum(x["ceiling"] for x in plan)
@@ -148,7 +150,6 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
         known=dict(eq.load(store,wallet,start,end))
         if any(t in known and known[t]!=v for t,v in rows):raise ValueError("Conflicting normalized observation")
         eq.save(store,wallet,rows)
-        spent_ceiling=0
         def quoter(url):
             from .full_enrichment_checks import guard_url
             guard_url(url,int(time.time()*1000))
@@ -181,9 +182,10 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
                 break
             record(store,sid,x,"coverage",details);results.append(details)
         rows,evidence=retained(store,wallet,start,end)
-        report=audit(rows,start,end)
-        attest_recovery(store,sid,wallet,start,end,report,evidence)
-    return dict(wallet=wallet,audit=report,receipts=evidence,plan=plan,results=results,receipt_credits=dict(actual=sum(x["credits_actual"] for x in evidence),estimated=sum(x["credits_estimated"] for x in evidence)))
+        report=classify_audit(audit(rows,start,end),evidence,start,end)
+        if not any(x["status"]=="INTERRUPTED" for x in results):
+            pilot_attested=attest_recovery(store,sid,wallet,start,end,report,evidence)
+    return dict(wallet=wallet,pilot_attested=pilot_attested,audit=report,receipts=evidence,plan=plan,results=results,receipt_credits=dict(actual=sum(x["credits_actual"] for x in evidence),estimated=sum(x["credits_estimated"] for x in evidence)))
 
 def select_wallets(admitted,requested,batch_size):
     if type(batch_size) is not int or not 1<=batch_size<=50:raise ValueError("Invalid batch size")
@@ -228,11 +230,12 @@ def classify_audit(report,evidence,start,end):
                 status=("COMPLETE_WITH_GAPS" if report["ranges"] else "UNVERIFIED") if exhausted else ("GAPS_DETECTED" if pending else "UNVERIFIED"))
 
 def attest_recovery(store,sid,wallet,start,end,report,evidence):
-    if not report["acquisition_exhausted"]:return
+    if not report["acquisition_exhausted"]:return False
     # Only the exact original unsegmented pilot identity can be attested.
     q={"start_time":start,"end_time":end,"limit":(end-start+1)//HOUR}
     _,h=request_spec("equity_history",wallet,q)
     original=receipt(store,"equity_history",h)
-    if original is None or not any(x["id"]==original[0] for x in evidence):return
+    if original is None or not any(x["id"]==original[0] for x in evidence):return False
     record(store,sid,dict(dataset="equity_history",hash=h),"pilot",dict(status="RECOVERY_PARSED",contract_version="1",
         coverage_status=report["status"],receipt_ids=[x["id"] for x in evidence],approved=False,coverage_verified=False))
+    return True
