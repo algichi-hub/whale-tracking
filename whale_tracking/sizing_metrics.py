@@ -37,7 +37,7 @@ def sizing(raw, capital=299., allocation=1/3, minimum=10., max_equity_age_hours=
             samples[int(t)]=positive(v)
     times=sorted(samples)
     # Only use provider observations when the wallet's scope has been explicitly approved.
-    premium={int(t):positive(v) for t,v in raw.get('hyperdash_equity',[]) if raw.get('hyperdash_equity_approved')}
+    premium={int(t):positive(v) for t,v in raw.get('hyperdash_equity',[]) if raw.get('hyperdash_equity_approved') and raw.get('hyperdash_equity_quality_status') not in ('NEGATIVE_EQUITY','DATA_QUALITY_ERROR')}
     premium_times=sorted(premium)
     def equity(t):
         j=bisect_right(premium_times,t)-1

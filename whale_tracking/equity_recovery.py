@@ -9,6 +9,7 @@ from .four_contracts import receipt
 from .durable_pages import continuation
 from . import hyperdash_equity as eq
 from .equity_quote import split_range,QuoteCache
+from .equity_quality import analyze,quality,normalized_rows,persist
 
 HOUR=3600000
 def cursor_expiry(cursor,now_ms):
@@ -72,7 +73,8 @@ def retained(store,wallet,start,end):
         lo,hi=meta.get("start_time"),meta.get("end_time")
         if type(lo) is not int or type(hi) is not int:raise ValueError("Unverified retained range")
         if hi<start or lo>end:continue
-        parsed=eq.parse_page(payload,lo,hi)
+        assessment=analyze(payload,lo,hi,rid)
+        parsed=assessment['observed']
         for t,v in parsed:
             if start<=t<=end:
                 if t in rows and rows[t]!=v:raise ValueError("Conflicting retained observation")
@@ -80,7 +82,7 @@ def retained(store,wallet,start,end):
         cursor=continuation(payload)
         query=params.get("query",{}) if isinstance(params,dict) else {}
         exact_range=query.get("start_time")==lo and query.get("end_time")==hi and "cursor" not in query
-        evidence.append(dict(id=rid,rows=len(parsed),terminal=cursor is None,start_time=lo,end_time=hi,exact_range=exact_range,last_ms=parsed[-1][0] if parsed else None,credits_actual=actual,credits_estimated=ceiling,savings=ceiling-actual,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
+        evidence.append(dict(id=rid,rows=len(parsed),raw_count=assessment['raw_count'],accepted_count=assessment['accepted_count'],issues=assessment['issues'],malformed_count=assessment['malformed_count'],terminal=cursor is None,start_time=lo,end_time=hi,exact_range=exact_range,last_ms=parsed[-1][0] if parsed else None,credits_actual=actual,credits_estimated=ceiling,savings=ceiling-actual,cursor_hint=cursor_expiry(cursor,int(time.time()*1000)) if cursor else None))
     return sorted(rows.items()),evidence
 
 def recover(store,sid,*,depth=88,quote_only=False,execute=False,monthly_cap=None,recovery_cap=0,wallets=None,batch_size=1,dataset_cap=None,validate_only=False):
@@ -134,6 +136,7 @@ def recover_wallet(store,sid,wallet,end,start,*,quote_only=False,execute=False,m
     rows,evidence=retained(store,wallet,start,end)
     if not rows:raise BudgetError("No retained observations; recovery is not initial acquisition")
     report=classify_audit(audit(rows,start,end),evidence,start,end)
+    if quality(evidence)['quarantined_rows']:raise BudgetError('Use equity batch offline reprocessing for quarantined receipts')
     plan=[]
     used=consumed(store)
     policy=store.db.execute("SELECT paid_enabled,monthly_credit_cap FROM whale.api_policy WHERE provider='hyperdash'").fetchone()
@@ -244,7 +247,7 @@ def classify_audit(report,evidence,start,end):
                 status=("COMPLETE_WITH_GAPS" if report["ranges"] else "UNVERIFIED") if exhausted else ("GAPS_DETECTED" if pending else "UNVERIFIED"))
 
 def attest_recovery(store,sid,wallet,start,end,report,evidence):
-    if not report["acquisition_exhausted"]:return False
+    if not report["acquisition_exhausted"] or quality(evidence)['quarantined_rows']:return False
     # Only the exact original unsegmented pilot identity can be attested.
     q={"start_time":start,"end_time":end,"limit":(end-start+1)//HOUR}
     _,h=request_spec("equity_history",wallet,q)

@@ -9,7 +9,7 @@ SOURCE="hyperdash"
 SCOPE="account_value"
 MARIA="0x5661a070eb13c7c55ac3210b2447d4bea426cbf5"
 
-def parse_page(payload,start,end):
+def parse_page(payload,start,end,*,allow_signed=False):
     rows=payload
     if isinstance(rows,dict):
         rows=rows.get("data",rows.get("rows"))
@@ -34,7 +34,7 @@ def parse_page(payload,start,end):
             v=Decimal(str(v))
         except (InvalidOperation,ValueError,TypeError,OverflowError) as exc:
             raise ValueError("Invalid equity observation") from exc
-        if not start<=t<=end or not v.is_finite() or v<0:
+        if not start<=t<=end or not v.is_finite() or (v<0 and not allow_signed):
             raise ValueError("Equity observation outside requested range or invalid value")
         if t in out and out[t]!=v: raise ValueError("Conflicting duplicate timestamp")
         out[t]=v
